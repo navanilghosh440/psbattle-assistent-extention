@@ -1,0 +1,176 @@
+{
+  "sets": {
+    "gen9ou": {
+      "Great Tusk": {
+        "Bulky Utility (Leftovers)": {
+          "moves": ["Headlong Rush", "Ice Spinner", "Rapid Spin", "Stealth Rock"],
+          "ability": "Protosynthesis",
+          "item": "Leftovers",
+          "nature": "Impish",
+          "evs": { "hp": 252, "atk": 4, "def": 252 },
+          "teraType": "Steel"
+        },
+        "Offensive Booster Energy": {
+          "moves": ["Headlong Rush", "Close Combat", "Ice Spinner", "Rapid Spin"],
+          "ability": "Protosynthesis",
+          "item": "Booster Energy",
+          "nature": "Jolly",
+          "evs": { "atk": 252, "spd": 4, "spe": 252 },
+          "teraType": "Fighting"
+        },
+        "Choice Scarf": {
+          "moves": ["Headlong Rush", "Close Combat", "Ice Spinner", "Knock Off"],
+          "ability": "Protosynthesis",
+          "item": "Choice Scarf",
+          "nature": "Jolly",
+          "evs": { "atk": 252, "def": 4, "spe": 252 },
+          "teraType": "Ground"
+        }
+      },
+      "Kingambit": {
+        "Swords Dance (Black Glasses)": {
+          "moves": ["Swords Dance", "Kowtow Cleave", "Sucker Punch", "Iron Head"],
+          "ability": "Supreme Overlord",
+          "item": "Black Glasses",
+          "nature": "Adamant",
+          "evs": { "hp": 112, "atk": 252, "spe": 144 },
+          "teraType": "Dark"
+        },
+        "Leftovers Bulky SD": {
+          "moves": ["Swords Dance", "Kowtow Cleave", "Sucker Punch", "Low Kick"],
+          "ability": "Supreme Overlord",
+          "item": "Leftovers",
+          "nature": "Adamant",
+          "evs": { "hp": 212, "atk": 252, "spe": 44 },
+          "teraType": "Fairy"
+        }
+      },
+      "Gholdengo": {
+        "Choice Scarf": {
+          "moves": ["Make It Rain", "Shadow Ball", "Trick", "Focus Blast"],
+          "ability": "Good as Gold",
+          "item": "Choice Scarf",
+          "nature": "Timid",
+          "evs": { "spa": 252, "spd": 4, "spe": 252 },
+          "teraType": "Steel"
+        },
+        "Nasty Plot Air Balloon": {
+          "moves": ["Nasty Plot", "Make It Rain", "Shadow Ball", "Recover"],
+          "ability": "Good as Gold",
+          "item": "Air Balloon",
+          "nature": "Timid",
+          "evs": { "hp": 248, "def": 8, "spe": 252 },
+          "teraType": "Fairy"
+        },
+        "Choice Specs": {
+          "moves": ["Make It Rain", "Shadow Ball", "Focus Blast", "Trick"],
+          "ability": "Good as Gold",
+          "item": "Choice Specs",
+          "nature": "Modest",
+          "evs": { "spa": 252, "spd": 4, "spe": 252 },
+          "teraType": "Ghost"
+        }
+      },
+      "Dragapult": {
+        "Choice Specs": {
+          "moves": ["Draco Meteor", "Shadow Ball", "Flamethrower", "U-turn"],
+          "ability": "Infiltrator",
+          "item": "Choice Specs",
+          "nature": "Timid",
+          "evs": { "spa": 252, "spd": 4, "spe": 252 },
+          "teraType": "Ghost"
+        },
+        "Hex Pivot (Boots)": {
+          "moves": ["Hex", "Draco Meteor", "Will-O-Wisp", "U-turn"],
+          "ability": "Infiltrator",
+          "item": "Heavy-Duty Boots",
+          "nature": "Timid",
+          "evs": { "spa": 252, "spd": 4, "spe": 252 },
+          "teraType": "Fairy"
+        }
+      },
+      "Landorus-Therian": {
+        "Rocky Helmet Defensive": {
+          "moves": ["Earthquake", "U-turn", "Stealth Rock", "Taunt"],
+          "ability": "Intimidate",
+          "item": "Rocky Helmet",
+          "nature": "Impish",
+          "evs": { "hp": 252, "def": 252, "spd": 4 },
+          "teraType": "Water"
+        },
+        "Choice Scarf": {
+          "moves": ["Earthquake", "U-turn", "Stone Edge", "Grass Knot"],
+          "ability": "Intimidate",
+          "item": "Choice Scarf",
+          "nature": "Jolly",
+          "evs": { "atk": 252, "def": 4, "spe": 252 },
+          "teraType": "Flying"
+        }
+      },
+      "Ogerpon-Wellspring": {
+        "Swords Dance": {
+          "moves": ["Swords Dance", "Ivy Cudgel", "Horn Leech", "Knock Off"],
+          "ability": "Water Absorb",
+          "item": "Wellspring Mask",
+          "nature": "Jolly",
+          "evs": { "atk": 252, "spd": 4, "spe": 252 },
+          "teraType": "Water"
+        }
+      }
+    }
+  },
+  "randbats": {
+    "gen9randombattle": {
+      "Dragonite": {
+        "level": 74,
+        "roles": {
+          "Dragon Dance Sweeper": {
+            "weight": 0.65,
+            "abilities": ["Multiscale"],
+            "items": ["Heavy-Duty Boots", "Lum Berry"],
+            "teraTypes": ["Normal", "Flying"],
+            "moves": ["Dragon Dance", "Extreme Speed", "Outrage", "Earthquake", "Fire Punch"]
+          },
+          "Choice Band Wallbreaker": {
+            "weight": 0.35,
+            "abilities": ["Multiscale"],
+            "items": ["Choice Band"],
+            "teraTypes": ["Normal"],
+            "moves": ["Outrage", "Extreme Speed", "Earthquake", "Ice Spinner"]
+          }
+        }
+      },
+      "Gengar": {
+        "level": 81,
+        "roles": {
+          "Fast Attacker": {
+            "weight": 0.6,
+            "abilities": ["Cursed Body"],
+            "items": ["Choice Scarf", "Life Orb"],
+            "teraTypes": ["Ghost", "Poison"],
+            "moves": ["Shadow Ball", "Sludge Bomb", "Focus Blast", "Trick", "Thunderbolt"]
+          },
+          "Nasty Plot": {
+            "weight": 0.4,
+            "abilities": ["Cursed Body"],
+            "items": ["Focus Sash", "Life Orb"],
+            "teraTypes": ["Ghost", "Fighting"],
+            "moves": ["Nasty Plot", "Shadow Ball", "Sludge Wave", "Focus Blast"]
+          }
+        }
+      },
+      "Garganacl": {
+        "level": 80,
+        "roles": {
+          "Bulky Setup": {
+            "weight": 1,
+            "abilities": ["Purifying Salt"],
+            "items": ["Leftovers"],
+            "teraTypes": ["Water", "Fairy", "Ghost"],
+            "moves": ["Salt Cure", "Recover", "Iron Defense", "Body Press", "Protect"]
+          }
+        }
+      }
+    }
+  }
+}

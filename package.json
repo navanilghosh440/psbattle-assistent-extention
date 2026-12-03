@@ -1,0 +1,19 @@
+{
+  "name": "ps-battle-extension",
+  "version": "0.1.0",
+  "description": "Cross-browser WebExtension for Pokémon Showdown that predicts opponent sets and calculates live damage matchups.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "node scripts/build.mjs",
+    "sim": "python sim/server.py",
+    "check": "npm test && npm run build"
+  },
+  "dependencies": {
+    "@smogon/calc": "^0.10.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

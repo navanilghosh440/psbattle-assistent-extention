@@ -1,0 +1,65 @@
+import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+const distDir = path.join(rootDir, "dist");
+
+const MATCHES = [
+  "*://play.pokemonshowdown.com/*",
+  "*://*.psim.us/*",
+  "http://localhost/*",
+  "http://127.0.0.1/*",
+];
+
+function createManifest(target) {
+  const base = {
+    manifest_version: 3,
+    name: "PS Battle Assistant",
+    version: "0.1.0",
+    description: "Predicts opponent Pokémon Showdown sets dynamically and displays live damage calculations.",
+    permissions: ["storage"],
+    host_permissions: ["https://data.pkmn.cc/*", "http://localhost/*", "http://127.0.0.1/*"],
+    background:
+      target === "firefox"
+        ? { scripts: ["background.js"], type: "module" }
+        : { service_worker: "background.js", type: "module" },
+    action: { default_popup: "popup.html", default_title: "PS Battle Assistant" },
+    content_scripts: [{ matches: MATCHES, js: ["content.js"], css: ["overlay.css"], run_at: "document_start" }],
+    web_accessible_resources: [{ resources: ["page-hook.js"], matches: MATCHES }],
+  };
+  if (target === "firefox") {
+    base.browser_specific_settings = {
+      gecko: { id: "ps-battle-assistant@local.dev", strict_min_version: "109.0" },
+    };
+  }
+  return `${JSON.stringify(base, null, 2)}\n`;
+}
+
+async function buildTarget(target) {
+  const outDir = path.join(distDir, target);
+  await mkdir(outDir, { recursive: true });
+
+  await esbuild.build({
+    entryPoints: {
+      background: path.join(rootDir, "src/extension/background.js"),
+      content: path.join(rootDir, "src/extension/content.js"),
+      "page-hook": path.join(rootDir, "src/extension/page-hook.js"),
+      popup: path.join(rootDir, "src/extension/popup.js"),
+    },
+    outdir: outDir,
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+  });
+
+  await writeFile(path.join(outDir, "manifest.json"), createManifest(target));
+  await copyFile(path.join(rootDir, "src/extension/overlay.css"), path.join(outDir, "overlay.css"));
+  await copyFile(path.join(rootDir, "src/extension/popup.html"), path.join(outDir, "popup.html"));
+}
+
+await Promise.all(["chrome", "firefox"].map(buildTarget));
+console.log("Built extension bundles -> dist/chrome and dist/firefox");

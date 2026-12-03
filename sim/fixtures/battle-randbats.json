@@ -1,0 +1,22 @@
+{
+  "id": "battle-gen9randombattle-9002",
+  "title": "Gen 9 Random Battle: Role Prediction & Choice Band Deduction",
+  "steps": [
+    {
+      "label": "Battle Init (Random Battle)",
+      "chunk": ">battle-gen9randombattle-9002\n|init|battle\n|tier|[Gen 9] Random Battle\n|gametype|singles\n|player|p1|LocalTester|\n|player|p2|RandOpponent|\n|request|{\"side\":{\"id\":\"p1\",\"name\":\"LocalTester\",\"pokemon\":[{\"ident\":\"p1: Gengar\",\"details\":\"Gengar, L81\",\"condition\":\"230/230\",\"active\":true,\"stats\":{\"atk\":130,\"def\":140,\"spa\":253,\"spd\":164,\"spe\":221},\"moves\":[\"Shadow Ball\",\"Sludge Bomb\",\"Focus Blast\",\"Nasty Plot\"],\"baseAbility\":\"Cursed Body\",\"item\":\"Life Orb\",\"teraType\":\"Ghost\"}]}}"
+    },
+    {
+      "label": "Lead Switch-In (Gengar vs Dragonite)",
+      "chunk": ">battle-gen9randombattle-9002\n|switch|p1a: Gengar|Gengar, L81|230/230\n|switch|p2a: Dragonite|Dragonite, L74, M|100/100\n|turn|1"
+    },
+    {
+      "label": "Turn 1: Dragonite uses Dragon Dance (eliminates Choice Band set!)",
+      "chunk": ">battle-gen9randombattle-9002\n|move|p1a: Gengar|Sludge Bomb|p2a: Dragonite\n|-damage|p2a: Dragonite|74/100\n|move|p2a: Dragonite|Dragon Dance|p2a: Dragonite\n|-boost|p2a: Dragonite|atk|1\n|-boost|p2a: Dragonite|spe|1\n|turn|2"
+    },
+    {
+      "label": "Turn 2: Dragonite Terastallizes Normal & uses Extreme Speed",
+      "chunk": ">battle-gen9randombattle-9002\n|-terastallize|p2a: Dragonite|Normal\n|move|p2a: Dragonite|Extreme Speed|p1a: Gengar\n|-immune|p1a: Gengar\n|move|p1a: Gengar|Shadow Ball|p2a: Dragonite\n|-immune|p2a: Dragonite\n|turn|3"
+    }
+  ]
+}

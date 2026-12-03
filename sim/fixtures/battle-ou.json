@@ -1,0 +1,34 @@
+{
+  "id": "battle-gen9ou-9001",
+  "title": "Gen 9 OU: Stealth Rock, Boots & Choice Deduction",
+  "steps": [
+    {
+      "label": "Battle Init & Team Preview",
+      "chunk": ">battle-gen9ou-9001\n|init|battle\n|tier|[Gen 9] OU\n|gametype|singles\n|player|p1|LocalTester|\n|player|p2|MockOpponent|\n|poke|p1|Dragapult, M|\n|poke|p1|Great Tusk|\n|poke|p2|Great Tusk|\n|poke|p2|Gholdengo|\n|poke|p2|Kingambit, M|\n|poke|p2|Dragapult, F|\n|request|{\"side\":{\"id\":\"p1\",\"name\":\"LocalTester\",\"pokemon\":[{\"ident\":\"p1: Dragapult\",\"details\":\"Dragapult, M\",\"condition\":\"317/317\",\"active\":true,\"stats\":{\"atk\":248,\"def\":186,\"spa\":299,\"spd\":187,\"spe\":421},\"moves\":[\"Draco Meteor\",\"Shadow Ball\",\"Flamethrower\",\"U-turn\"],\"baseAbility\":\"Infiltrator\",\"item\":\"Choice Specs\",\"teraType\":\"Ghost\"},{\"ident\":\"p1: Great Tusk\",\"details\":\"Great Tusk\",\"condition\":\"434/434\",\"active\":false,\"stats\":{\"atk\":299,\"def\":397,\"spa\":122,\"spd\":143,\"spe\":210},\"moves\":[\"Headlong Rush\",\"Ice Spinner\",\"Rapid Spin\",\"Stealth Rock\"],\"baseAbility\":\"Protosynthesis\",\"item\":\"Leftovers\",\"teraType\":\"Steel\"}]}}"
+    },
+    {
+      "label": "Lead Matchup (Dragapult vs Gholdengo)",
+      "chunk": ">battle-gen9ou-9001\n|switch|p1a: Dragapult|Dragapult, M|317/317\n|switch|p2a: Gholdengo|Gholdengo|100/100\n|turn|1"
+    },
+    {
+      "label": "Turn 1: Dragapult hits Gholdengo, Gholdengo reveals Make It Rain & outspeeds/moves after",
+      "chunk": ">battle-gen9ou-9001\n|move|p1a: Dragapult|Shadow Ball|p2a: Gholdengo\n|-damage|p2a: Gholdengo|12/100\n|move|p2a: Gholdengo|Make It Rain|p1a: Dragapult\n|-damage|p1a: Dragapult|42/317\n|turn|2"
+    },
+    {
+      "label": "Turn 2: Gholdengo switches to Great Tusk; P1 sets Stealth Rock; Gholdengo recovers or Tusk switches in",
+      "chunk": ">battle-gen9ou-9001\n|switch|p1a: Great Tusk|Great Tusk|434/434\n|switch|p2a: Great Tusk|Great Tusk|100/100\n|move|p1a: Great Tusk|Stealth Rock|p2a: Great Tusk\n|-sidestart|p2: MockOpponent|move: Stealth Rock\n|turn|3"
+    },
+    {
+      "label": "Turn 3: Opp switches to Dragapult (takes SR -> not Boots!) and uses Hex + Will-O-Wisp? Let's test 2 moves + SR",
+      "chunk": ">battle-gen9ou-9001\n|switch|p2a: Dragapult|Dragapult, F|100/100\n|-damage|p2a: Dragapult|88/100|[from] Stealth Rock\n|move|p2a: Dragapult|Shadow Ball|p1a: Great Tusk\n|-damage|p1a: Great Tusk|180/434\n|move|p1a: Great Tusk|Ice Spinner|p2a: Dragapult\n|-damage|p2a: Dragapult|22/100\n|turn|4"
+    },
+    {
+      "label": "Turn 4: Opp Dragapult uses Draco Meteor (2nd move -> rules out Boots AND Choice? Wait: Specs uses both! Now Opp Tusk switches in, takes SR, Leftovers heals)",
+      "chunk": ">battle-gen9ou-9001\n|switch|p2a: Great Tusk|Great Tusk|100/100\n|-damage|p2a: Great Tusk|97/100|[from] Stealth Rock\n|move|p2a: Great Tusk|Rapid Spin|p1a: Great Tusk\n|-damage|p1a: Great Tusk|162/434\n|-sideend|p2: MockOpponent|Stealth Rock\n|-boost|p2a: Great Tusk|spe|1\n|-heal|p2a: Great Tusk|100/100|[from] item: Leftovers\n|turn|5"
+    },
+    {
+      "label": "Turn 5: Opp Great Tusk uses Headlong Rush & Terastallizes Steel (100% locked onto Bulky Utility!)",
+      "chunk": ">battle-gen9ou-9001\n|-terastallize|p2a: Great Tusk|Steel\n|move|p2a: Great Tusk|Headlong Rush|p1a: Great Tusk\n|-damage|p1a: Great Tusk|15/434\n|-unboost|p2a: Great Tusk|def|1\n|-unboost|p2a: Great Tusk|spd|1\n|turn|6"
+    }
+  ]
+}
