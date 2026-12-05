@@ -473,8 +473,16 @@ export function applyProtocolLine(state, line) {
     }
     case "detailschange":
     case "formechange": {
+      const parsed = parseIdent(parts[1] ?? "");
       const mon = getSideMon(state, parts[1] ?? "");
-      if (mon && parts[2]) Object.assign(mon, parseDetails(parts[2]));
+      if (mon && parts[2]) {
+        const nextDetails = parseDetails(parts[2]);
+        Object.assign(mon, nextDetails);
+        if (parsed?.side === state.mySide) {
+          const me = state.myTeam.find((m) => m.active);
+          if (me) Object.assign(me, { species: nextDetails.species, details: parts[2], statsNeedRefresh: true });
+        }
+      }
       return;
     }
     case "move": {
@@ -669,6 +677,24 @@ export function applyProtocolLine(state, line) {
       if (mon && parts[2]) {
         mon.ability = parts[2].trim();
         if (toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = true;
+      }
+      return;
+    }
+    case "-mega": {
+      const mon = getSideMon(state, parts[1] ?? "");
+      const stone = parts[3]?.trim();
+      if (mon && stone) {
+        mon.item = stone;
+        mon.itemRemoved = false;
+      }
+      return;
+    }
+    case "-primal": {
+      const mon = getSideMon(state, parts[1] ?? "");
+      const orb = parts[2]?.trim() || (toID(mon?.species).startsWith("kyogre") ? "Blue Orb" : toID(mon?.species).startsWith("groudon") ? "Red Orb" : "");
+      if (mon && orb) {
+        mon.item = orb;
+        mon.itemRemoved = false;
       }
       return;
     }

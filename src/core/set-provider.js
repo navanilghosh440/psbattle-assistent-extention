@@ -1,4 +1,4 @@
-import { toID } from "@smogon/calc";
+import { Generations, toID } from "@smogon/calc";
 
 const asArray = (val) => (val == null ? [] : Array.isArray(val) ? val : [val]);
 const cleanSpeciesName = (species) => species.replace(/-\*$/, "").trim() || "Bulbasaur";
@@ -72,14 +72,32 @@ export function parseRandbatsJson(formatId, json) {
   return { formatId, bySpecies };
 }
 
+function inferLockedFormeItems(species) {
+  const clean = cleanSpeciesName(species);
+  if (/^Groudon-Primal$/i.test(clean)) return ["Red Orb"];
+  if (/^Kyogre-Primal$/i.test(clean)) return ["Blue Orb"];
+  const megaMatch = clean.match(/^(.+)-Mega(?:-([XYZ]))?$/i);
+  if (!megaMatch || /^Rayquaza$/i.test(megaMatch[1])) return null;
+
+  const baseId = toID(megaMatch[1]);
+  const suffix = megaMatch[2]?.toUpperCase();
+  for (const item of Generations.get(9).items) {
+    if (!item.megaEvolves || toID(item.megaEvolves) !== baseId) continue;
+    if (suffix && item.name.toUpperCase().endsWith(` ${suffix}`)) return [item.name];
+    if (!suffix && !/\s[XYZ]$/i.test(item.name)) return [item.name];
+  }
+  return ["Mega Stone"];
+}
+
 export function buildFallbackSets(species, level, observedMoves = []) {
+  const lockedItems = inferLockedFormeItems(species);
   return [
     {
       id: `${toID(cleanSpeciesName(species))}::Generic`,
       name: "Standard (Unlisted)",
       priorWeight: 1,
       level,
-      items: ["Leftovers", "Heavy-Duty Boots", "Choice Scarf"],
+      items: lockedItems ?? ["Leftovers", "Heavy-Duty Boots", "Choice Scarf"],
       abilities: [],
       teraTypes: [],
       nature: "Hardy",

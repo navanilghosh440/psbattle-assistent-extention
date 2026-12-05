@@ -1,4 +1,4 @@
-import { copyFile, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
@@ -6,6 +6,9 @@ import * as esbuild from "esbuild";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const distDir = path.join(rootDir, "dist");
+const pkg = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
+const REPO_URL = "https://github.com/navanilghosh440/ps-battle-extention";
+const RAW_USERSCRIPT_URL = "https://raw.githubusercontent.com/navanilghosh440/ps-battle-extention/main/ps-battle-assistant.user.js";
 
 const MATCHES = [
   "*://play.pokemonshowdown.com/*",
@@ -67,5 +70,54 @@ async function buildTarget(target) {
   await copyFile(path.join(rootDir, "src/extension/popup.html"), path.join(outDir, "popup.html"));
 }
 
-await Promise.all(["chrome", "firefox"].map(buildTarget));
-console.log("Built extension bundles -> dist/chrome and dist/firefox");
+async function buildUserscript() {
+  const outDir = path.join(distDir, "userscript");
+  await mkdir(outDir, { recursive: true });
+  const outfile = path.join(outDir, "ps-battle-assistant.user.js");
+  const banner = [
+    "// ==UserScript==",
+    "// @name         PS Battle Assistant",
+    `// @namespace    ${REPO_URL}`,
+    `// @version      ${pkg.version}`,
+    "// @description  Predicts opponent Pokémon Showdown sets dynamically and calculates live damage matchups.",
+    "// @author       navanilghosh440",
+    "// @match        *://play.pokemonshowdown.com/*",
+    "// @match        *://*.psim.us/*",
+    "// @match        http://localhost/*",
+    "// @match        http://127.0.0.1/*",
+    "// @grant        GM_xmlhttpRequest",
+    "// @grant        GM_getValue",
+    "// @grant        GM_setValue",
+    "// @grant        GM_deleteValue",
+    "// @grant        GM_listValues",
+    "// @grant        GM_addStyle",
+    "// @grant        GM_registerMenuCommand",
+    "// @grant        unsafeWindow",
+    "// @connect      data.pkmn.cc",
+    "// @connect      localhost",
+    "// @connect      127.0.0.1",
+    "// @connect      *",
+    "// @run-at       document-start",
+    `// @homepageURL  ${REPO_URL}`,
+    `// @supportURL   ${REPO_URL}/issues`,
+    `// @downloadURL  ${RAW_USERSCRIPT_URL}`,
+    `// @updateURL    ${RAW_USERSCRIPT_URL}`,
+    "// ==/UserScript==",
+  ].join("\n");
+
+  await esbuild.build({
+    entryPoints: [path.join(rootDir, "src/extension/userscript-entry.js")],
+    outfile,
+    bundle: true,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+    loader: { ".css": "text" },
+    banner: { js: banner },
+  });
+
+  await copyFile(outfile, path.join(rootDir, "ps-battle-assistant.user.js"));
+}
+
+await Promise.all(["chrome", "firefox"].map(buildTarget).concat(buildUserscript()));
+console.log("Built extension bundles -> dist/chrome, dist/firefox, and ps-battle-assistant.user.js");

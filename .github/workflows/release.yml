@@ -1,0 +1,52 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run check
+      - name: Package extension zips
+        run: |
+          mkdir -p release-assets
+          cp dist/userscript/ps-battle-assistant.user.js release-assets/ps-battle-assistant.user.js
+          (cd dist/chrome && zip -r ../../release-assets/ps-battle-assistant-chrome.zip .)
+          (cd dist/firefox && zip -r ../../release-assets/ps-battle-assistant-firefox.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps-battle-assistant-builds
+          path: release-assets/*
+      - name: Publish GitHub Release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            TITLE="PS Battle Assistant ${TAG}"
+            NOTES="Release ${TAG} built from ${GITHUB_SHA::7}."
+          else
+            TAG="latest"
+            TITLE="Latest Build"
+            NOTES="Automated build from main (${GITHUB_SHA::7})."
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
+          else
+            gh release create "$TAG" release-assets/* --target "$GITHUB_SHA" --title "$TITLE" --notes "$NOTES"
+          fi

@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { calculateMatchups, computeEffectiveSpeed, getAvailableForms } from "../src/core/damage-calc.js";
+import {
+  calculateMatchups,
+  computeEffectiveSpeed,
+  estimateOpponentSpeed,
+  getAvailableForms,
+  getPokemonSpriteId,
+  getPokemonSpriteUrl,
+} from "../src/core/damage-calc.js";
 import { applyProtocolChunk, createInitialBattleState } from "../src/core/protocol-parser.js";
 import { predictPokemonSets } from "../src/core/set-predictor.js";
-import { FormatSetProvider, parseRandbatsJson, parseSmogonSetsJson } from "../src/core/set-provider.js";
+import { buildFallbackSets, FormatSetProvider, parseRandbatsJson, parseSmogonSetsJson } from "../src/core/set-provider.js";
 
 const offlineSetsRaw = JSON.parse(
   await readFile(new URL("../sim/fixtures/sets-offline.json", import.meta.url), "utf8"),
@@ -167,4 +174,129 @@ test("accounts for Booster Energy Protosynthesis boost and item consumption for 
   );
   const speMatchup = calculateMatchups(state, state.myTeam[0], pred, 1);
   assert.equal(speMatchup[0].mySpe, 319);
+});
+
+test("resolves Showdown sprite IDs and URLs for species, forms, and unknown entries", () => {
+  assert.equal(getPokemonSpriteId(9, "Great Tusk"), "greattusk");
+  assert.equal(getPokemonSpriteId(9, "Ho-Oh"), "hooh");
+  assert.equal(getPokemonSpriteId(9, "Porygon-Z"), "porygonz");
+  assert.equal(getPokemonSpriteId(9, "Nidoran-F"), "nidoranf");
+  assert.equal(getPokemonSpriteId(9, "Urshifu-*"), "urshifu");
+  assert.equal(getPokemonSpriteId(9, "Urshifu-Rapid-Strike"), "urshifu-rapidstrike");
+  assert.equal(getPokemonSpriteId(9, "Ogerpon-Wellspring-Tera"), "ogerpon-wellspringtera");
+  assert.equal(getPokemonSpriteId(9, "Charizard-Mega-X"), "charizard-megax");
+  assert.equal(getPokemonSpriteId(9, "Gastrodon-East"), "gastrodon-east");
+  assert.equal(getPokemonSpriteId(9, "Tatsugiri-Droopy"), "tatsugiri-droopy");
+  assert.equal(getPokemonSpriteId(9, "Unknown"), "");
+  assert.equal(getPokemonSpriteUrl(9, "Unknown"), "");
+  assert.equal(
+    getPokemonSpriteUrl(9, "Gholdengo"),
+    "https://play.pokemonshowdown.com/sprites/dex/gholdengo.png",
+  );
+});
+
+test("estimates opponent most likely speed independently of player team", () => {
+  const index = parseSmogonSetsJson("gen9ou", offlineSetsRaw.sets.gen9ou);
+  const state = createInitialBattleState("battle-gen9ou-speed");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      "|switch|p2a: Gholdengo|Gholdengo|100/100",
+    ].join("\n"),
+  );
+
+  const pred = predictPokemonSets(9, state.oppTeam[0], index.bySpecies.get("gholdengo") ?? []);
+  const baseSpe = estimateOpponentSpeed(state, pred);
+  assert.equal(baseSpe, 439);
+
+  const nonScarfSpe = estimateOpponentSpeed(state, pred, { notes: { item: "Leftovers" } });
+  assert.equal(nonScarfSpe, 293);
+});
+
+test("calculates matchups and forms for Aegislash and cosmetic forms", () => {
+  const aegiForms = getAvailableForms(9, "Aegislash", "gen9championsnationaldex");
+  assert.ok(aegiForms.includes("Aegislash-Shield"));
+  assert.ok(aegiForms.includes("Aegislash-Blade"));
+
+  const state = createInitialBattleState("battle-gen9championsnationaldex-1");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9 Champions] National Dex",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Blaziken, F","condition":"262/304","active":true,"stats":{"atk":276,"def":176,"spa":256,"spd":176,"spe":196},"moves":["Swords Dance","Close Combat","Flare Blitz","Protect"],"baseAbility":"Speed Boost","item":"Blazikenite"}]}}',
+      "|switch|p1a: Blaziken|Blaziken, F|262/304",
+      "|switch|p2a: Aegislash|Aegislash, F|93/100",
+    ].join("\n"),
+  );
+
+  const pred = predictPokemonSets(9, state.oppTeam[0], buildFallbackSets("Aegislash", 100));
+  const matchups = calculateMatchups(state, state.myTeam[0], pred, 1);
+  assert.equal(matchups.length, 1);
+  assert.equal(matchups[0].species, "Aegislash-Shield");
+  assert.equal(matchups[0].oppCalcFallback, undefined);
+  assert.ok(matchups[0].myMovesToOpp.length > 0);
+  assert.ok(matchups[0].oppSpe > 0);
+
+  // Cosmetic form Gastrodon-East also resolves cleanly without fallback warning
+  applyProtocolChunk(state, "|switch|p2a: Gastrodon|Gastrodon-East, M|100/100");
+  const gastroPred = predictPokemonSets(9, state.oppTeam[1], buildFallbackSets("Gastrodon-East", 100));
+  const gastroMatchups = calculateMatchups(state, state.myTeam[0], gastroPred, 1);
+  assert.equal(gastroMatchups.length, 1);
+  assert.equal(gastroMatchups[0].oppCalcFallback, undefined);
+});
+
+test("handles Mega protocol items and unlisted Champions Mega evolutions without Leftovers or empty calcs", () => {
+  const state = createInitialBattleState("battle-gen9championsnationaldex-2");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9 Champions] National Dex",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Magearna","condition":"223/301","active":true,"stats":{"atk":203,"def":266,"spa":325,"spd":266,"spe":166},"moves":["Fleur Cannon","Flash Cannon","Volt Switch","Pain Split"],"baseAbility":"Soul-Heart","item":"Leftovers"}]}}',
+      "|switch|p1a: Magearna|Magearna|223/301",
+      "|switch|p2a: Greninja|Greninja, M|100/100",
+      "|-ability|p2a: Greninja|Protean",
+      "|move|p2a: Greninja|Flip Turn|p1a: Magearna",
+      "|-mega|p2a: Greninja|Greninja|Greninjite",
+      "|detailschange|p2a: Greninja|Greninja-Mega, M",
+    ].join("\n"),
+  );
+
+  const oppGren = state.oppTeam[0];
+  assert.equal(oppGren.species, "Greninja-Mega");
+  assert.equal(oppGren.item, "Greninjite");
+
+  const pred = predictPokemonSets(9, oppGren, buildFallbackSets(oppGren.species, 100, oppGren.moves));
+  const matchups = calculateMatchups(state, state.myTeam[0], pred, 1);
+  assert.equal(matchups.length, 1);
+  assert.equal(matchups[0].species, "Greninja-Mega");
+  assert.deepEqual(matchups[0].oppCalcFallback, { requested: "Greninja-Mega", base: "Greninja" });
+  assert.ok(matchups[0].myMovesToOpp.length > 0);
+  assert.ok(matchups[0].oppMovesToMe.length > 0);
+  assert.ok(matchups[0].oppSpe > 0);
+
+  // Even if |-mega| was not observed, fallback sets for Greninja-Mega must never predict Leftovers/Boots/Scarf
+  const unrevealedMegaMon = { ...oppGren, item: undefined };
+  const fallbackMegaSets = buildFallbackSets("Greninja-Mega", 100, ["Flip Turn"]);
+  const unrevealedPred = predictPokemonSets(9, unrevealedMegaMon, fallbackMegaSets);
+  assert.equal(unrevealedPred.items[0]?.value, "Mega Stone");
+  assert.ok(!unrevealedPred.items.some((it) => /leftovers|boots|scarf/i.test(it.value)));
+
+  // Non-Mega Stone items from existing sets are disproven for Mega-evolved mons (except Rayquaza-Mega)
+  const badMegaPred = predictPokemonSets(9, unrevealedMegaMon, [
+    {
+      id: "grenmega::test",
+      name: "Test",
+      priorWeight: 1,
+      level: 100,
+      items: ["Leftovers", "Greninjite"],
+      abilities: ["Protean"],
+      teraTypes: [],
+      nature: "Timid",
+      evs: { spe: 252 },
+      ivs: {},
+      moveSlots: [["Flip Turn"]],
+    },
+  ]);
+  assert.equal(badMegaPred.items[0]?.value, "Greninjite");
 });

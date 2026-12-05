@@ -1,6 +1,10 @@
 import { calcStat, Generations, toID } from "@smogon/calc";
 
 const CHOICE_ITEMS = new Set(["choiceband", "choicespecs", "choicescarf"]);
+const PRIMAL_ORBS = { groudonprimal: "redorb", kyogreprimal: "blueorb" };
+
+const isStoneLockedMega = (species) =>
+  Boolean(species && /-Mega(-[XYZ])?$/i.test(species) && !/^Rayquaza-Mega$/i.test(species));
 
 /**
  * Returns true if battle clues rule out the given item for this Pokémon.
@@ -9,6 +13,12 @@ export function isItemDisproven(pokemon, rawItem) {
   if (!pokemon || pokemon.itemRemoved) return false;
   const id = toID(rawItem);
   if (!id) return false;
+  if (isStoneLockedMega(pokemon.species)) {
+    const calcItem = Generations.get(9).items.get(id);
+    if (calcItem && !calcItem.megaEvolves) return true;
+  }
+  const requiredOrb = PRIMAL_ORBS[toID(pokemon.species)];
+  if (requiredOrb && id !== requiredOrb) return true;
   if (pokemon.disprovedItems?.includes(id)) return true;
   if (CHOICE_ITEMS.has(id) && pokemon.hasUsedMultipleMoves) return true;
   if (id === "assaultvest" && pokemon.hasUsedStatusMove) return true;
@@ -25,10 +35,26 @@ export function isAbilityDisproven(pokemon, rawAbility) {
   return Boolean(id && pokemon.disprovedAbilities?.includes(id));
 }
 
+function resolveSpeedSpec(gen, species) {
+  const clean = String(species ?? "").replace(/-\*$/, "").trim();
+  const id = toID(clean);
+  const direct = gen.species.get(id);
+  if (direct) return direct;
+  if (id === "aegislash") return gen.species.get("aegislashshield");
+  if (clean.includes("-")) {
+    const parts = clean.split("-");
+    for (let i = parts.length - 1; i >= 1; i--) {
+      const base = gen.species.get(toID(parts.slice(0, i).join("-")));
+      if (base) return base;
+    }
+  }
+  return undefined;
+}
+
 function estimateSetSpeed(genNum, species, set) {
   try {
     const gen = Generations.get(genNum);
-    const spec = gen.species.get(toID(species.replace(/-\*$/, "")));
+    const spec = resolveSpeedSpec(gen, species);
     if (!spec) return undefined;
     let spe = calcStat(gen, "spe", spec.baseStats.spe, set.ivs.spe ?? 31, set.evs.spe ?? 0, set.level, set.nature);
     if (set.items.length === 1 && toID(set.items[0]) === "choicescarf") spe = Math.floor(spe * 1.5);

@@ -214,6 +214,34 @@
   text-decoration: line-through;
 }
 
+.ps-ba-slot.is-opp-sprite:not(.is-sprite-error) .ps-ba-slot-top {
+  position: relative;
+  justify-content: center;
+  min-height: 26px;
+}
+
+.ps-ba-slot.is-opp-sprite:not(.is-sprite-error) .ps-ba-slot-name {
+  display: none;
+}
+
+.ps-ba-slot.is-opp-sprite:not(.is-sprite-error) .ps-ba-dots {
+  position: absolute;
+  top: 0;
+  right: 0;
+}
+
+.ps-ba-slot-sprite {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+}
+
+.ps-ba-slot.is-fainted .ps-ba-slot-sprite {
+  filter: grayscale(1);
+}
+
 .ps-ba-slot.is-empty {
   border-style: dashed;
   border-color: #26334a;
@@ -358,22 +386,6 @@
   background: #0f172a;
   border: 1px solid #2e3e58;
   color: #cbd5e1;
-}
-
-.ps-ba-speed-tag {
-  font-weight: 700;
-}
-
-.ps-ba-speed-tag.is-faster {
-  color: #4ade80;
-}
-
-.ps-ba-speed-tag.is-tie {
-  color: #fbbf24;
-}
-
-.ps-ba-speed-tag.is-slower {
-  color: #fca5a5;
 }
 
 /* Item / Ability / Tera Interactive Slots */

@@ -1,5 +1,5 @@
 import { toID } from "@smogon/calc";
-import { calculateMatchups, getAvailableForms } from "../core/damage-calc.js";
+import { calculateMatchups, estimateOpponentSpeed, getAvailableForms, getPokemonSpriteUrl } from "../core/damage-calc.js";
 import { applyProtocolChunk, createInitialBattleState } from "../core/protocol-parser.js";
 import { predictPokemonSets } from "../core/set-predictor.js";
 import { FormatSetProvider } from "../core/set-provider.js";
@@ -23,14 +23,17 @@ const escapeHtml = (s) =>
 const pct = (p) => `${Math.round(p * 100)}%`;
 
 // Inject WebSocket hook fallback for browsers without manifest world: "MAIN".
-const hookScript = document.createElement("script");
-hookScript.src = extApi.runtime.getURL("page-hook.js");
-hookScript.async = false;
-hookScript.onload = () => {
-  hookScript.remove();
-  window.postMessage({ source: "ps-assistant-ready" }, "*");
-};
-(document.head || document.documentElement)?.appendChild(hookScript);
+const hookUrl = extApi.runtime.getURL("page-hook.js");
+if (hookUrl) {
+  const hookScript = document.createElement("script");
+  hookScript.src = hookUrl;
+  hookScript.async = false;
+  hookScript.onload = () => {
+    hookScript.remove();
+    window.postMessage({ source: "ps-assistant-ready" }, "*");
+  };
+  (document.head || document.documentElement)?.appendChild(hookScript);
+}
 
 const setProvider = new FormatSetProvider({
   baseUrl: defaultBaseUrl(),
@@ -59,6 +62,7 @@ extApi.storage.onChanged.addListener((changes) => {
 const battles = new Map();
 const roomNotes = new Map(); // Map<roomId, Map<oppKey, NoteState>>
 const myFormOverrides = new Map(); // Map<roomId, Map<speciesId, string>>
+const failedSprites = new Set();
 
 let activeRoomId = null;
 let selectedOppKey = null;
@@ -402,6 +406,20 @@ function ensurePanel() {
     }
   });
 
+  panelEl.addEventListener(
+    "error",
+    (ev) => {
+      const img = ev.target;
+      if (!img?.classList?.contains?.("ps-ba-slot-sprite")) return;
+      const spriteUrl = img.dataset?.spriteUrl;
+      if (spriteUrl) failedSprites.add(spriteUrl);
+      const slot = img.closest?.(".ps-ba-slot");
+      if (slot) slot.classList.add("is-sprite-error");
+      img.remove();
+    },
+    true,
+  );
+
   enableHeaderDrag(panelEl);
   document.body.appendChild(panelEl);
   return panelEl;
@@ -509,8 +527,15 @@ function renderTeamMatrix(state, resolvedMyIdx, selectedOppKeyResolved, notesMap
     const n = notesMap.get(mon.key);
     const hasNote = Boolean(n && (n.item !== undefined || n.ability || n.teraType || n.species || n.pinnedMoves?.length));
     const displayName = n?.species || mon.species;
-    return `<button type="button" class="ps-ba-slot ${isSelected ? "is-selected" : ""} ${mon.fainted ? "is-fainted" : ""}" data-action="select-opp" data-key="${escapeHtml(mon.key)}" title="${escapeHtml(`${displayName} (${mon.fainted ? "Fainted" : `${hp}%`})`)}">
+    const spriteUrl = getPokemonSpriteUrl(state.gen, displayName);
+    const spriteFailed = !spriteUrl || failedSprites.has(spriteUrl);
+    return `<button type="button" class="ps-ba-slot is-opp-sprite ${isSelected ? "is-selected" : ""} ${mon.fainted ? "is-fainted" : ""} ${spriteFailed ? "is-sprite-error" : ""}" data-action="select-opp" data-key="${escapeHtml(mon.key)}" title="${escapeHtml(`${displayName} (${mon.fainted ? "Fainted" : `${hp}%`})`)}">
       <div class="ps-ba-slot-top">
+        ${
+          spriteFailed
+            ? ""
+            : `<img class="ps-ba-slot-sprite" src="${escapeHtml(spriteUrl)}" alt="${escapeHtml(displayName)}" data-sprite-url="${escapeHtml(spriteUrl)}" />`
+        }
         <span class="ps-ba-slot-name">${escapeHtml(displayName)}</span>
         <span class="ps-ba-dots">
           ${hasNote ? `<span class="ps-ba-dot is-noted" title="Has notes"></span>` : ""}
@@ -571,7 +596,7 @@ function renderAttrPicker({ type, label, value, tagText, stateClass, locked, opp
   </div>`;
 }
 
-function renderTeambuilderCard(state, pred, calc, notes, oppForms) {
+function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
   const mon = pred.pokemon;
   const oppKey = mon.key;
   const effectiveSpecies = notes.species || mon.species;
@@ -602,20 +627,13 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms) {
         </div>`
       : "";
 
-  // Speed benchmark pill
-  let speedHtml = "";
-  if (calc) {
-    const diff = calc.mySpe - calc.oppSpe;
-    const tag = diff > 0 ? `Faster (+${diff})` : diff < 0 ? `Slower (${diff})` : "Speed Tie";
-    const cls = diff > 0 ? "is-faster" : diff < 0 ? "is-slower" : "is-tie";
-    const rangeTitle = calc.oppSpeRange
-      ? `Your Spe: ${calc.mySpe} | Selected Opp Spe: ${calc.oppSpe} | Candidate range: ${calc.oppSpeRange.min}–${calc.oppSpeRange.max}`
+  // Most likely opponent speed pill
+  const speedHtml =
+    oppSpe !== undefined
+      ? `<div class="ps-ba-speed-pill" title="${escapeHtml(`Most likely Speed: ${oppSpe}`)}">
+          <span>Spe ${oppSpe}</span>
+        </div>`
       : "";
-    speedHtml = `<div class="ps-ba-speed-pill" title="${escapeHtml(rangeTitle)}">
-      <span>Spe ${calc.mySpe} vs ${calc.oppSpe}</span>
-      <span class="ps-ba-speed-tag ${cls}">${tag}</span>
-    </div>`;
-  }
 
   // Item / Ability / Tera interactive slots
   const itemConfirmed = Boolean(mon.item || mon.itemRemoved);
@@ -906,6 +924,7 @@ function render() {
         })
       : [];
   const calc = matchups[0];
+  const oppSpe = calc?.oppSpe ?? (selectedPred ? estimateOpponentSpeed(state, selectedPred, { notes: activeNotes }) : undefined);
 
   const showRoomTabs = battles.size > 1 && !findShowdownBattleContext().hasBattleRooms;
   const roomTabs = showRoomTabs
@@ -944,10 +963,18 @@ function render() {
         </div>`
       : "";
 
+  const fallbackNotice = [
+    calc?.myCalcFallback ? `Using base ${calc.myCalcFallback.base} stats (${calc.myCalcFallback.requested} not in calc data)` : "",
+    calc?.oppCalcFallback ? `Using base ${calc.oppCalcFallback.base} stats (${calc.oppCalcFallback.requested} not in calc data)` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const noticeText = [lastClearedNotice, fallbackNotice].filter(Boolean).join(" · ");
+
   const controlsBar = `<div class="ps-ba-controls-bar">
     <div class="ps-ba-controls">
       ${myFormHtml}
-      ${lastClearedNotice ? `<span class="ps-ba-notice">${escapeHtml(lastClearedNotice)}</span>` : ""}
+      ${noticeText ? `<span class="ps-ba-notice">${escapeHtml(noticeText)}</span>` : ""}
     </div>
     <div class="ps-ba-controls">
       <button type="button" class="ps-ba-toggle ${myTeraOverride ? "is-on" : ""}" data-action="toggle-my-tera">My Tera</button>
@@ -971,13 +998,13 @@ function render() {
     ${teamMatrixHtml}
     ${
       selectedPred
-        ? `${renderTeambuilderCard(state, selectedPred, calc, activeNotes, oppForms)}
+        ? `${renderTeambuilderCard(state, selectedPred, calc, activeNotes, oppForms, oppSpe)}
            ${controlsBar}
            ${
              calc
                ? `${renderCalcTable(`${effectiveMySpecies} (${myHpLabel}) → ${oppDisplayName} (${oppHpLabel})`, calc.myMovesToOpp, false, undefined, undefined, oppDefHpPct)}
                   ${renderCalcTable(`${oppDisplayName} (${oppHpLabel}) → ${effectiveMySpecies} (${myHpLabel})`, calc.oppMovesToMe, true, confirmedMoveIds, pinnedMoveIds, myDefHpPct)}`
-               : `<div class="ps-ba-muted">Waiting for active Pokémon data...</div>`
+               : `<div class="ps-ba-muted">${escapeHtml(myMon ? `Calc unavailable for ${effectiveMySpecies} vs ${oppDisplayName}.` : "Waiting for active Pokémon data...")}</div>`
            }`
         : `<div class="ps-ba-muted">Waiting for opponent Pokémon...</div>`
     }

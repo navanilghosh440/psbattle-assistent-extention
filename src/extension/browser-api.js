@@ -1,2 +1,2 @@
-/** Cross-browser WebExtension API shim (Chrome, Edge, Brave, Firefox). */
-export const extApi = globalThis.browser ?? globalThis.chrome;
+/** Cross-browser WebExtension / Userscript API shim (Chrome, Edge, Brave, Firefox). */
+export const extApi = globalThis.__psAssistantApi ?? globalThis.browser ?? globalThis.chrome;

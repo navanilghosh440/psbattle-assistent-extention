@@ -1,14 +1,50 @@
 import { calculate, Field, Generations, Move, Pokemon, Side, toID } from "@smogon/calc";
 import { isAbilityDisproven, isItemDisproven } from "./set-predictor.js";
 
-const resolveItem = (gen, raw) => (raw ? (gen.items.get(toID(raw))?.name ?? raw) : undefined);
-const resolveAbility = (gen, raw) => (raw ? (gen.abilities.get(toID(raw))?.name ?? raw) : undefined);
+const resolveItem = (gen, raw) => (raw ? gen.items.get(toID(raw))?.name : undefined);
+const resolveAbility = (gen, raw) => (raw ? gen.abilities.get(toID(raw))?.name : undefined);
 
 const IN_BATTLE_FORM_BASES = new Set([
-  "aegislash", "castform", "cherrim", "cramorant", "darmanitan", "darmanitangalar",
+  "aegislash", "aegislashblade", "castform", "cherrim", "cramorant", "darmanitan", "darmanitangalar",
   "eiscue", "greninja", "meloetta", "mimikyu", "minior", "morpeko", "necrozma",
   "ogerpon", "palafin", "terapagos", "wishiwashi", "zygarde",
 ]);
+
+/**
+ * Resolves a Showdown species/forme name to a @smogon/calc Species entry,
+ * mapping base "Aegislash" to "Aegislash-Shield" and falling back to base
+ * species for cosmetic or unlisted formes (e.g. new Champions Megas).
+ */
+export function resolveCalcSpecies(gen, species) {
+  const clean = String(species ?? "").replace(/-\*$/, "").trim();
+  if (!clean) return null;
+
+  const id = toID(clean);
+  if (!id || id === "unknown") return null;
+
+  const direct = gen.species.get(id);
+  if (direct) return { spec: direct, isBaseFallback: false };
+
+  if (id === "aegislash") {
+    const shield = gen.species.get("aegislashshield");
+    if (shield) return { spec: shield, isBaseFallback: false };
+  }
+
+  if (clean.includes("-")) {
+    const parts = clean.split("-");
+    for (let i = parts.length - 1; i >= 1; i--) {
+      const prefix = parts.slice(0, i).join("-");
+      const baseSpec = gen.species.get(toID(prefix));
+      if (baseSpec) {
+        const suffix = parts.slice(i).join("-");
+        const isFunctionalForme = /^(Mega|Primal|Gmax|Tera|Stellar|Origin|Crowned|Shadow|Ice|Hero|Terastal|Blade|Shield|Busted|School|Ash|Ultra|Complete)/i.test(suffix);
+        return { spec: baseSpec, isBaseFallback: isFunctionalForme };
+      }
+    }
+  }
+
+  return null;
+}
 
 /**
  * Returns toggleable alternate forms for a species in the given generation/format.
@@ -19,8 +55,9 @@ export function getAvailableForms(genNum, species, formatId = "") {
     const gen = Generations.get(genNum);
     const isWildcard = species.endsWith("-*");
     const clean = species.replace(/-\*$/, "").trim();
-    const spec = gen.species.get(toID(clean));
-    if (!spec) return [];
+    const resolved = resolveCalcSpecies(gen, clean);
+    if (!resolved) return [];
+    const spec = resolved.spec;
     const base = spec.baseSpecies ? (gen.species.get(toID(spec.baseSpecies)) ?? spec) : spec;
     const baseId = toID(base.name);
     const allowMegas = genNum <= 7 || /natdex|nationaldex|champions/i.test(formatId);
@@ -42,6 +79,53 @@ export function getAvailableForms(genNum, species, formatId = "") {
   } catch {
     return [];
   }
+}
+
+/**
+ * Resolves a species or forme name to Pokémon Showdown's sprite filename ID.
+ */
+export function getPokemonSpriteId(genNum, species) {
+  const clean = String(species ?? "").replace(/-\*$/, "").trim();
+  const id = toID(clean);
+  if (!id || id === "unknown") return "";
+
+  try {
+    const gen = Generations.get(genNum || 9);
+    const spec = gen.species.get(id);
+    if (spec) {
+      if (spec.baseSpecies && toID(spec.baseSpecies) !== toID(spec.name)) {
+        const baseId = toID(spec.baseSpecies);
+        const formeId = toID(spec.name.slice(spec.baseSpecies.length).replace(/^-/, ""));
+        return formeId ? `${baseId}-${formeId}` : baseId;
+      }
+      return toID(spec.name);
+    }
+
+    if (clean.includes("-")) {
+      const parts = clean.split("-");
+      for (let i = parts.length - 1; i >= 1; i--) {
+        const prefix = parts.slice(0, i).join("-");
+        const baseSpec = gen.species.get(toID(prefix));
+        if (baseSpec) {
+          const baseId = toID(baseSpec.name);
+          const formeId = toID(parts.slice(i).join("-"));
+          return formeId ? `${baseId}-${formeId}` : baseId;
+        }
+      }
+    }
+  } catch {
+    // Fall back to normalized ID when generation lookup fails.
+  }
+
+  return id;
+}
+
+/**
+ * Returns the Pokémon Showdown sprite URL for a species/forme, or "" if unknown.
+ */
+export function getPokemonSpriteUrl(genNum, species) {
+  const spriteId = getPokemonSpriteId(genNum, species);
+  return spriteId ? `https://play.pokemonshowdown.com/sprites/dex/${spriteId}.png` : "";
 }
 
 function getHighestStatKey(stats) {
@@ -146,15 +230,18 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
     const opts = typeof optsOrTera === "object" && optsOrTera !== null ? optsOrTera : { myTera: Boolean(optsOrTera) };
     const cleanOrig = mon.species.replace(/-\*$/, "").trim();
     const overrideSpecies = opts.mySpecies?.replace(/-\*$/, "").trim();
-    const isFormOverride = Boolean(overrideSpecies && toID(overrideSpecies) !== toID(cleanOrig) && gen.species.get(toID(overrideSpecies)));
+    const isFormOverride = Boolean(
+      overrideSpecies && toID(overrideSpecies) !== toID(cleanOrig) && resolveCalcSpecies(gen, overrideSpecies),
+    );
     const clean = isFormOverride ? overrideSpecies : cleanOrig;
-    if (!gen.species.get(toID(clean))) return null;
+    const resolved = resolveCalcSpecies(gen, clean);
+    if (!resolved) return null;
 
     const levelMatch = mon.details.match(/L(\d+)/i);
     const useTera = mon.terastallized || opts.myTera;
     const resolvedAbility = resolveAbility(gen, mon.ability);
     const resolvedItem = resolveItem(gen, mon.item);
-    const p = new Pokemon(gen, clean, {
+    const p = new Pokemon(gen, resolved.spec.name, {
       level: levelMatch ? Number(levelMatch[1]) : 100,
       item: resolvedItem,
       ability: resolvedAbility,
@@ -162,7 +249,7 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
       status: mon.status || undefined,
       boosts: mon.boosts,
     });
-    if (isFormOverride) {
+    if (isFormOverride || (mon.statsNeedRefresh && !resolved.isBaseFallback)) {
       p.originalCurHP = Math.max(1, Math.round(((mon.hpPercent ?? 100) / 100) * p.maxHP()));
     } else {
       // Overwrite calculated stats with exact values sent by Showdown |request|.
@@ -175,7 +262,11 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
       }
     }
     applyParadoxBoost(p, fieldState, resolvedAbility, resolvedItem, mon.boostedStat);
-    return p;
+    return {
+      pokemon: p,
+      requestedSpecies: clean,
+      fallbackBase: resolved.isBaseFallback ? resolved.spec.name : undefined,
+    };
   } catch {
     return null;
   }
@@ -186,7 +277,8 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
     const notes = opts.notes ?? {};
     const targetSpecies = notes.species || opts.oppSpecies || opp.species;
     const clean = targetSpecies.replace(/-\*$/, "").trim();
-    if (!gen.species.get(toID(clean))) return null;
+    const resolved = resolveCalcSpecies(gen, clean);
+    if (!resolved) return null;
 
     const fallbackPredItem = pred.set.items.find((it) => !isItemDisproven(opp, it)) ?? opts.fallbackItem;
     const effectiveItem = opp.itemRemoved
@@ -208,7 +300,7 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
     };
     const resolvedAbility = resolveAbility(gen, effectiveAbility);
     const resolvedItem = resolveItem(gen, effectiveItem);
-    const p = new Pokemon(gen, clean, {
+    const p = new Pokemon(gen, resolved.spec.name, {
       level: opp.level || pred.set.level || 100,
       item: resolvedItem,
       ability: resolvedAbility,
@@ -221,7 +313,11 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
     });
     p.originalCurHP = Math.max(1, Math.round((opp.hpPercent / 100) * p.maxHP()));
     applyParadoxBoost(p, opts.fieldState, resolvedAbility, resolvedItem, opp.boostedStat);
-    return p;
+    return {
+      pokemon: p,
+      requestedSpecies: clean,
+      fallbackBase: resolved.isBaseFallback ? resolved.spec.name : undefined,
+    };
   } catch {
     return null;
   }
@@ -316,10 +412,30 @@ function collectCandidateMovesForSet(pred, prediction, pinnedMoves = []) {
   return out.sort((a, b) => b.prob - a.prob).slice(0, 10);
 }
 
+/**
+ * Computes the effective Speed of the opponent's most likely predicted set.
+ */
+export function estimateOpponentSpeed(state, prediction, opts = {}) {
+  const topSet = prediction?.sets?.[0];
+  if (!topSet) return undefined;
+  const gen = Generations.get(state.gen);
+  const notes = opts.notes ?? prediction.notes ?? {};
+  const built = buildOpponentPokemon(gen, prediction.pokemon, topSet, {
+    ...opts,
+    notes,
+    fallbackItem: prediction.items[0]?.value,
+    fallbackAbility: prediction.abilities[0]?.value,
+    fieldState: state.field,
+  });
+  if (!built) return undefined;
+  return computeEffectiveSpeed(state.gen, built.pokemon, state.sides[state.oppSide ?? "p2"]);
+}
+
 export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opts = {}) {
   const gen = Generations.get(state.gen);
-  const myCalcMon = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies }, state.field);
-  if (!myCalcMon) return [];
+  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies }, state.field);
+  if (!myBuilt) return [];
+  const myCalcMon = myBuilt.pokemon;
 
   const mySideCond = state.sides[state.mySide ?? "p1"];
   const oppSideCond = state.sides[state.oppSide ?? "p2"];
@@ -335,8 +451,9 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
   for (const pred of prediction.sets.slice(0, topSetCount)) {
     const fallbackItem = prediction.items[0]?.value;
     const fallbackAbility = prediction.abilities[0]?.value;
-    const oppCalcMon = buildOpponentPokemon(gen, prediction.pokemon, pred, { ...opts, notes, fallbackItem, fallbackAbility, fieldState: state.field });
-    if (!oppCalcMon) continue;
+    const oppBuilt = buildOpponentPokemon(gen, prediction.pokemon, pred, { ...opts, notes, fallbackItem, fallbackAbility, fieldState: state.field });
+    if (!oppBuilt) continue;
+    const oppCalcMon = oppBuilt.pokemon;
 
     const oppSpe = computeEffectiveSpeed(state.gen, oppCalcMon, oppSideCond);
     oppSpeSamples.push(oppSpe);
@@ -368,7 +485,9 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
     results.push({
       setName: pred.set.name,
       setProbability: pred.probability,
-      species: oppCalcMon.name,
+      species: oppBuilt.fallbackBase ? oppBuilt.requestedSpecies : oppCalcMon.name,
+      oppCalcFallback: oppBuilt.fallbackBase ? { requested: oppBuilt.requestedSpecies, base: oppBuilt.fallbackBase } : undefined,
+      myCalcFallback: myBuilt.fallbackBase ? { requested: myBuilt.requestedSpecies, base: myBuilt.fallbackBase } : undefined,
       item: resolvedItem,
       ability:
         prediction.pokemon.ability ??
