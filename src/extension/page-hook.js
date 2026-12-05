@@ -5,11 +5,32 @@
   const OrigWebSocket = window.WebSocket;
   if (!OrigWebSocket) return;
 
+  let contentReady = false;
+  const pendingFrames = [];
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || event.data?.source !== "ps-assistant-ready") return;
+    if (contentReady) return;
+    contentReady = true;
+    while (pendingFrames.length) {
+      window.postMessage({ source: "ps-assistant-ws", payload: pendingFrames.shift() }, "*");
+    }
+  });
+
+  function emitPayload(payload) {
+    if (contentReady) {
+      window.postMessage({ source: "ps-assistant-ws", payload }, "*");
+    } else {
+      pendingFrames.push(payload);
+      if (pendingFrames.length > 250) pendingFrames.shift();
+    }
+  }
+
   function HookedWebSocket(url, protocols) {
     const ws = protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
     ws.addEventListener("message", (event) => {
       if (typeof event.data === "string") {
-        window.postMessage({ source: "ps-assistant-ws", payload: event.data }, "*");
+        emitPayload(event.data);
       }
     });
     return ws;

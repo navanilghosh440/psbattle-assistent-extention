@@ -62,7 +62,7 @@ export function parseRandbatsJson(formatId, json) {
           abilities: (role.abilities?.length ? role.abilities : entry.abilities) ?? [],
           teraTypes: (role.teraTypes?.length ? role.teraTypes : entry.teraTypes) ?? [],
           nature: "Hardy",
-          evs: role.evs ?? defaultEvs,
+          evs: { ...defaultEvs, ...entry.evs, ...role.evs },
           ivs: role.ivs ?? defaultIvs,
           moveSlots: pool.length ? [pool] : [],
         };
@@ -158,7 +158,7 @@ export class FormatSetProvider {
     return null;
   }
 
-  getSetsForSpecies(formatId, species, level, observedMoves = []) {
+  getSetsForSpecies(formatId, species, level, observedMoves = [], fallbackSpecies = null) {
     const index = this.cache.get(toID(formatId));
     if (!index) return buildFallbackSets(species, level, observedMoves);
 
@@ -172,6 +172,12 @@ export class FormatSetProvider {
         if (key.startsWith(prefix)) return sets;
       }
     }
+
+    if (fallbackSpecies && toID(cleanSpeciesName(fallbackSpecies)) !== toID(cleanSpeciesName(species))) {
+      const fallbackDirect = index.bySpecies.get(toID(cleanSpeciesName(fallbackSpecies)));
+      if (fallbackDirect?.length) return fallbackDirect;
+    }
+
     return buildFallbackSets(species, level, observedMoves);
   }
 }

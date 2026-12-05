@@ -44,6 +44,7 @@ export function parseFormatInfo(tierOrRoom) {
 
 export function createInitialBattleState(roomId) {
   const { gen, formatId } = parseFormatInfo(roomId);
+  const sideTeams = { p1: [], p2: [] };
   return {
     roomId,
     gen,
@@ -52,18 +53,22 @@ export function createInitialBattleState(roomId) {
     turn: 0,
     mySide: undefined,
     oppSide: undefined,
-    // Buffered per side until |request| tells us which side we control.
-    pendingPokes: { p1: [], p2: [] },
+    sideTeams,
     sides: { p1: emptySide(), p2: emptySide() },
     field: {
       gameType: formatId.includes("doubles") || formatId.includes("vgc") ? "Doubles" : "Singles",
       weather: undefined,
       terrain: undefined,
       trickRoom: false,
+      gravity: false,
+      magicRoom: false,
+      neutralizingGas: false,
     },
     myTeam: [],
-    oppTeam: [],
+    oppTeam: sideTeams.p2,
     lastActionInTurn: undefined,
+    lastDirectMove: undefined,
+    pendingSwitchInChecks: [],
   };
 }
 
@@ -102,10 +107,11 @@ function parseCondition(condition) {
   };
 }
 
-function findOrCreateOpp(state, species, nickname, level, gender) {
+function findOrCreateSideMon(state, side, species, nickname, level, gender) {
+  const team = state.sideTeams[side];
   const speciesId = toID(species);
   const basePrefix = species.endsWith("-*") ? toID(species.slice(0, -2)) : "";
-  let mon = state.oppTeam.find(
+  let mon = team.find(
     (p) =>
       (p.nickname && p.nickname === nickname && toID(p.species) === speciesId) ||
       toID(p.species) === speciesId ||
@@ -114,7 +120,7 @@ function findOrCreateOpp(state, species, nickname, level, gender) {
   );
   if (!mon) {
     mon = {
-      key: `${speciesId}_${state.oppTeam.length}`,
+      key: `${side}_${speciesId}_${team.length}`,
       species,
       nickname,
       level,
@@ -126,6 +132,7 @@ function findOrCreateOpp(state, species, nickname, level, gender) {
       slot: undefined,
       boosts: emptyBoosts(),
       moves: [],
+      currentStayMoves: [],
       item: undefined,
       itemRemoved: false,
       ability: undefined,
@@ -133,10 +140,18 @@ function findOrCreateOpp(state, species, nickname, level, gender) {
       terastallized: false,
       tookHazardDamageWithoutKnockOff: false,
       hasUsedMultipleMoves: false,
+      hasUsedStatusMove: false,
+      healedByItemThisTurn: false,
+      groundedByMove: false,
+      healBlocked: false,
+      boostedStat: undefined,
+      switchCount: 0,
+      disprovedItems: [],
+      disprovedAbilities: [],
       speedGreaterThan: [],
       speedLessThan: [],
     };
-    state.oppTeam.push(mon);
+    team.push(mon);
   } else {
     mon.species = species;
     if (nickname) mon.nickname = nickname;
@@ -146,23 +161,15 @@ function findOrCreateOpp(state, species, nickname, level, gender) {
   return mon;
 }
 
-function getOpp(state, ident) {
+function getSideMon(state, ident) {
   const parsed = parseIdent(ident);
-  if (!parsed || parsed.side !== state.oppSide) return undefined;
+  if (!parsed) return undefined;
+  const team = state.sideTeams[parsed.side];
   return (
-    state.oppTeam.find((p) => p.active && p.slot === parsed.position) ??
-    state.oppTeam.find((p) => p.active && p.nickname === parsed.nickname) ??
-    state.oppTeam.find((p) => p.nickname === parsed.nickname)
+    team.find((p) => p.active && p.slot === parsed.position) ??
+    team.find((p) => p.active && p.nickname === parsed.nickname) ??
+    team.find((p) => p.nickname === parsed.nickname)
   );
-}
-
-function flushPendingPokes(state) {
-  if (!state.oppSide) return;
-  for (const entry of state.pendingPokes[state.oppSide]) {
-    findOrCreateOpp(state, entry.species, entry.species, entry.level, entry.gender);
-  }
-  state.pendingPokes.p1 = [];
-  state.pendingPokes.p2 = [];
 }
 
 function applyRequestJson(state, jsonText) {
@@ -177,11 +184,12 @@ function applyRequestJson(state, jsonText) {
   if (sideId === "p1" || sideId === "p2") {
     state.mySide = sideId;
     state.oppSide = sideId === "p1" ? "p2" : "p1";
-    flushPendingPokes(state);
+    state.oppTeam = state.sideTeams[state.oppSide];
   }
   if (!req.side?.pokemon) return;
 
   const prevBoosts = new Map(state.myTeam.map((m) => [toID(m.species), m.boosts]));
+  const prevBoostedStat = new Map(state.myTeam.map((m) => [toID(m.species), m.boostedStat]));
   state.myTeam = req.side.pokemon.map((raw) => {
     const details = raw.details ?? "";
     const { species } = parseDetails(details);
@@ -201,16 +209,121 @@ function applyRequestJson(state, jsonText) {
       ability: raw.ability ?? raw.baseAbility ?? "",
       teraType: raw.teraType,
       terastallized: Boolean(raw.terastallized),
+      boostedStat: prevBoostedStat.get(toID(species)),
       boosts: prevBoosts.get(toID(species)) ?? emptyBoosts(),
     };
   });
 }
 
-function getMovePriority(genNum, moveName) {
+function updateMyMonHp(mon, cond) {
+  const isPctOnly = cond.maxHp === 100 && mon.maxHp && mon.maxHp !== 100;
+  mon.hpPercent = cond.hpPercent;
+  mon.fainted = cond.fainted;
+  mon.status = cond.status;
+  if (cond.fainted) {
+    mon.curHp = 0;
+  } else if (isPctOnly) {
+    mon.curHp = Math.max(1, Math.round((cond.hpPercent / 100) * mon.maxHp));
+  } else if (cond.curHp !== undefined && cond.maxHp !== undefined) {
+    mon.curHp = cond.curHp;
+    mon.maxHp = cond.maxHp;
+  }
+}
+
+const ABILITY_BYPASS_ABILITIES = new Set(["moldbreaker", "turboblaze", "teravolt", "myceliummight"]);
+const ABILITY_BYPASS_MOVES = new Set(["moongeistbeam", "sunsteelstrike", "photongeyser", "menacingmoonrazemaelstrom", "searingsunrazesmash", "lightthatburnsthesky", "gmaxdrumsolo", "gmaxfireball", "gmaxhydrosnipe"]);
+const GROUND_BYPASS_MOVES = new Set(["thousandarrows"]);
+
+const UNCONDITIONAL_SWITCH_IN_ABILITIES = [
+  "intimidate", "download", "moldbreaker", "turboblaze", "teravolt",
+  "pressure", "unnerve", "screencleaner", "swordofruin", "beadsofruin",
+  "vesselofruin", "tabletsofruin",
+];
+const FIRST_SWITCH_IN_ABILITIES = ["intrepidsword", "dauntlessshield", "supersweetsyrup"];
+
+const WEATHER_SWITCH_ABILITIES = {
+  drought: "Sun",
+  orichalcumpulse: "Sun",
+  drizzle: "Rain",
+  sandstream: "Sand",
+  snowwarning: "Snow",
+};
+
+const TERRAIN_SWITCH_ABILITIES = {
+  electricsurge: "Electric",
+  hadronengine: "Electric",
+  grassysurge: "Grassy",
+  mistysurge: "Misty",
+  psychicsurge: "Psychic",
+};
+
+const TYPE_IMMUNITY_ABILITIES = {
+  Fire: ["flashfire", "wellbakedbody"],
+  Water: ["waterabsorb", "stormdrain", "dryskin"],
+  Electric: ["voltabsorb", "lightningrod", "motordrive"],
+  Grass: ["sapsipper"],
+  Ground: ["eartheater"],
+};
+
+const STATUS_IMMUNITY_ABILITIES = {
+  par: ["limber", "comatose", "purifyingsalt"],
+  slp: ["insomnia", "vitalspirit", "sweetveil", "comatose", "purifyingsalt"],
+  brn: ["waterveil", "waterbubble", "thermalexchange", "comatose", "purifyingsalt"],
+  psn: ["immunity", "pastelveil", "comatose", "purifyingsalt"],
+  tox: ["immunity", "pastelveil", "comatose", "purifyingsalt"],
+  frz: ["magmaarmor", "comatose", "purifyingsalt"],
+};
+
+function disproveItem(mon, rawItem) {
+  if (!mon || mon.itemRemoved) return;
+  const id = toID(rawItem);
+  if (id && !mon.disprovedItems.includes(id)) mon.disprovedItems.push(id);
+}
+
+function disproveAbility(mon, rawAbility) {
+  if (!mon || mon.ability) return;
+  const id = toID(rawAbility);
+  if (id && !mon.disprovedAbilities.includes(id)) mon.disprovedAbilities.push(id);
+}
+
+function finalizeSwitchInChecks(state) {
+  if (!state.pendingSwitchInChecks?.length) return;
+  const checks = state.pendingSwitchInChecks;
+  state.pendingSwitchInChecks = [];
+  for (const check of checks) {
+    const mon = state.sideTeams[check.side]?.find((m) => m.key === check.monKey);
+    if (!mon || mon.fainted) continue;
+    if (!mon.itemRemoved && toID(mon.item) !== "airballoon") disproveItem(mon, "airballoon");
+    if (state.field.neutralizingGas) continue;
+    const oppSide = check.side === "p1" ? "p2" : "p1";
+    const oppActive = state.sideTeams[oppSide]?.find((m) => m.active && !m.fainted);
+    for (const ab of UNCONDITIONAL_SWITCH_IN_ABILITIES) {
+      if ((ab === "intimidate" || ab === "download") && !oppActive) continue;
+      if (toID(mon.ability) !== ab) disproveAbility(mon, ab);
+    }
+    if (oppActive && !oppActive.itemRemoved && toID(mon.ability) !== "frisk") {
+      disproveAbility(mon, "frisk");
+    }
+    if (mon.switchCount <= 1) {
+      for (const ab of FIRST_SWITCH_IN_ABILITIES) {
+        if (toID(mon.ability) !== ab) disproveAbility(mon, ab);
+      }
+    }
+    for (const [ab, weather] of Object.entries(WEATHER_SWITCH_ABILITIES)) {
+      if (check.hadWeather !== weather && toID(mon.ability) !== ab) disproveAbility(mon, ab);
+    }
+    for (const [ab, terrain] of Object.entries(TERRAIN_SWITCH_ABILITIES)) {
+      if (check.hadTerrain !== terrain && toID(mon.ability) !== ab) disproveAbility(mon, ab);
+    }
+  }
+}
+
+function getMoveInfo(genNum, moveName) {
   try {
-    return new Move(Generations.get(genNum), moveName).priority ?? 0;
+    const m = new Move(Generations.get(genNum), moveName);
+    return { priority: m.priority ?? 0, category: m.category ?? "", type: m.type ?? "" };
   } catch {
-    return 0;
+    return { priority: 0, category: "", type: "" };
   }
 }
 
@@ -227,6 +340,22 @@ function setSideCondition(side, effect, active) {
 }
 
 const fromTag = (parts) => parts.find((p) => p.startsWith("[from] "))?.slice(7).trim() ?? "";
+const ofTag = (parts) => parts.find((p) => p.startsWith("[of] "))?.slice(5).trim() ?? "";
+
+function recordFromTags(state, parts, fallbackIdent) {
+  const from = fromTag(parts);
+  if (!from) return;
+  const targetIdent = ofTag(parts) || fallbackIdent;
+  const mon = targetIdent ? getSideMon(state, targetIdent) : undefined;
+  if (!mon) return;
+  if (from.startsWith("ability: ")) {
+    const ab = from.slice(9).trim();
+    mon.ability = ab;
+    if (toID(ab) === "neutralizinggas") state.field.neutralizingGas = true;
+  } else if (from.startsWith("item: ")) {
+    mon.item = from.slice(6).trim();
+  }
+}
 
 export function applyProtocolLine(state, line) {
   if (!line.startsWith("|")) return;
@@ -254,39 +383,89 @@ export function applyProtocolLine(state, line) {
       const side = parts[1];
       if ((side === "p1" || side === "p2") && parts[2]) {
         const entry = parseDetails(parts[2]);
-        if (!state.oppSide) state.pendingPokes[side].push(entry);
-        else if (side === state.oppSide) findOrCreateOpp(state, entry.species, entry.species, entry.level, entry.gender);
+        findOrCreateSideMon(state, side, entry.species, entry.species, entry.level, entry.gender);
       }
       return;
     }
     case "turn": {
+      finalizeSwitchInChecks(state);
       const n = Number(parts[1]);
       if (!Number.isNaN(n)) state.turn = n;
       state.lastActionInTurn = undefined;
+      state.lastDirectMove = undefined;
+      for (const side of ["p1", "p2"]) {
+        for (const m of state.sideTeams[side]) m.healedByItemThisTurn = false;
+      }
+      return;
+    }
+    case "upkeep": {
+      finalizeSwitchInChecks(state);
+      state.lastDirectMove = undefined;
+      if (!state.field.magicRoom) {
+        for (const side of ["p1", "p2"]) {
+          for (const m of state.sideTeams[side]) {
+            if (m.active && !m.fainted && m.hpPercent < 100 && !m.itemRemoved && !m.healBlocked && !m.healedByItemThisTurn) {
+              disproveItem(m, "leftovers");
+              disproveItem(m, "blacksludge");
+            }
+          }
+        }
+      }
       return;
     }
     case "switch":
     case "drag":
     case "replace": {
+      finalizeSwitchInChecks(state);
+      state.lastDirectMove = undefined;
       const parsed = parseIdent(parts[1] ?? "");
       if (!parsed) return;
       const { species, level, gender } = parseDetails(parts[2] ?? "");
       const cond = parseCondition(parts[3] ?? "100/100");
-      if (parsed.side === (state.oppSide ?? "p2")) {
-        for (const mon of state.oppTeam) {
-          if (mon.slot === parsed.position) {
-            mon.active = false;
-            mon.boosts = emptyBoosts();
-          }
+
+      for (const mon of state.sideTeams[parsed.side]) {
+        if (mon.slot === parsed.position) {
+          if (toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = false;
+          mon.active = false;
+          mon.boosts = emptyBoosts();
+          mon.currentStayMoves = [];
+          mon.groundedByMove = false;
+          mon.healBlocked = false;
+          mon.boostedStat = undefined;
         }
-        const opp = findOrCreateOpp(state, species, parsed.nickname, level, gender);
-        Object.assign(opp, { active: true, slot: parsed.position, hpPercent: cond.hpPercent, fainted: cond.fainted, status: cond.status, boosts: emptyBoosts() });
-      } else if (parsed.side === state.mySide) {
+      }
+      const sideMon = findOrCreateSideMon(state, parsed.side, species, parsed.nickname, level, gender);
+      Object.assign(sideMon, {
+        active: true,
+        slot: parsed.position,
+        hpPercent: cond.hpPercent,
+        fainted: cond.fainted,
+        status: cond.status,
+        boosts: emptyBoosts(),
+        currentStayMoves: [],
+        groundedByMove: false,
+        healBlocked: false,
+        healedByItemThisTurn: false,
+        boostedStat: undefined,
+        switchCount: (sideMon.switchCount ?? 0) + 1,
+      });
+      state.pendingSwitchInChecks.push({
+        side: parsed.side,
+        monKey: sideMon.key,
+        hadWeather: state.field.weather,
+        hadTerrain: state.field.terrain,
+      });
+
+      if (parsed.side === state.mySide) {
         for (const mon of state.myTeam) {
           if (toID(mon.species) === toID(species)) {
-            Object.assign(mon, { active: true, hpPercent: cond.hpPercent, fainted: cond.fainted, status: cond.status, boosts: emptyBoosts() });
+            mon.active = true;
+            mon.boosts = emptyBoosts();
+            mon.boostedStat = undefined;
+            updateMyMonHp(mon, cond);
           } else {
             mon.active = false;
+            mon.boostedStat = undefined;
           }
         }
       }
@@ -294,25 +473,50 @@ export function applyProtocolLine(state, line) {
     }
     case "detailschange":
     case "formechange": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp && parts[2]) Object.assign(opp, parseDetails(parts[2]));
+      const mon = getSideMon(state, parts[1] ?? "");
+      if (mon && parts[2]) Object.assign(mon, parseDetails(parts[2]));
       return;
     }
     case "move": {
+      finalizeSwitchInChecks(state);
       const parsed = parseIdent(parts[1] ?? "");
       const moveName = parts[2] ?? "";
       if (!parsed || !moveName) return;
 
-      if (parsed.side === state.oppSide) {
-        const opp = getOpp(state, parts[1] ?? "");
-        if (opp) {
-          if (!opp.moves.some((m) => toID(m) === toID(moveName))) opp.moves.push(moveName);
-          if (opp.moves.length >= 2) opp.hasUsedMultipleMoves = true;
+      const from = fromTag(parts.slice(3));
+      const isCalledMove = from.startsWith("move:");
+      const moveInfo = getMoveInfo(state.gen, moveName);
+      const actor = getSideMon(state, parts[1] ?? "");
+      if (actor) {
+        const moveId = toID(moveName);
+        if (!actor.moves.some((m) => toID(m) === moveId)) actor.moves.push(moveName);
+        if (!isCalledMove && !actor.itemRemoved) {
+          if (!actor.currentStayMoves.some((m) => toID(m) === moveId)) {
+            actor.currentStayMoves.push(moveName);
+          }
+          if (actor.currentStayMoves.length >= 2) {
+            actor.hasUsedMultipleMoves = true;
+            for (const c of ["choiceband", "choicespecs", "choicescarf"]) disproveItem(actor, c);
+          }
+          if (moveInfo.category === "Status") {
+            actor.hasUsedStatusMove = true;
+            disproveItem(actor, "assaultvest");
+          }
         }
       }
 
+      const actorAbilityId = toID(actor?.ability);
+      state.lastDirectMove = {
+        side: parsed.side,
+        moveId: toID(moveName),
+        type: moveInfo.type,
+        category: moveInfo.category,
+        bypassAbility: ABILITY_BYPASS_ABILITIES.has(actorAbilityId) || ABILITY_BYPASS_MOVES.has(toID(moveName)),
+        bypassGround: GROUND_BYPASS_MOVES.has(toID(moveName)),
+      };
+
       const myActive = state.myTeam.find((m) => m.active);
-      const priority = getMovePriority(state.gen, moveName);
+      const priority = moveInfo.priority;
       const cleanSpeedContext =
         priority === 0 &&
         !state.field.trickRoom &&
@@ -326,8 +530,7 @@ export function applyProtocolLine(state, line) {
       if (cleanSpeedContext && state.lastActionInTurn) {
         const mySpe = myActive.stats.spe;
         if (parsed.side === state.oppSide && state.lastActionInTurn.side === state.mySide) {
-          const opp = getOpp(state, parts[1] ?? "");
-          if (opp && !opp.speedLessThan.includes(mySpe)) opp.speedLessThan.push(mySpe);
+          if (actor && !actor.speedLessThan.includes(mySpe)) actor.speedLessThan.push(mySpe);
         } else if (parsed.side === state.mySide && state.lastActionInTurn.side === state.oppSide) {
           const opp = state.oppTeam.find((m) => m.active);
           if (opp && !opp.speedGreaterThan.includes(mySpe)) opp.speedGreaterThan.push(mySpe);
@@ -337,33 +540,86 @@ export function applyProtocolLine(state, line) {
       return;
     }
     case "-damage":
-    case "-heal": {
+    case "-heal":
+    case "-sethp": {
       const parsed = parseIdent(parts[1] ?? "");
       if (!parsed) return;
       const cond = parseCondition(parts[2] ?? "");
       const from = fromTag(parts.slice(3));
-      if (parsed.side === state.oppSide) {
-        const opp = getOpp(state, parts[1] ?? "");
-        if (!opp) return;
-        Object.assign(opp, { hpPercent: cond.hpPercent, fainted: cond.fainted, status: cond.status });
-        if (from.startsWith("item: ")) opp.item = from.slice(6).trim();
-        else if (cmd === "-damage" && !opp.itemRemoved && (from === "Stealth Rock" || from === "Spikes")) {
-          opp.tookHazardDamageWithoutKnockOff = true;
+
+      const sideMon = getSideMon(state, parts[1] ?? "");
+      if (sideMon) {
+        const prevHp = sideMon.hpPercent;
+        Object.assign(sideMon, { hpPercent: cond.hpPercent, fainted: cond.fainted, status: cond.status });
+        if (from.startsWith("item: ")) {
+          sideMon.item = from.slice(6).trim();
+          if (cmd === "-heal") sideMon.healedByItemThisTurn = true;
         }
-      } else if (parsed.side === state.mySide) {
+        if (cmd === "-damage") {
+          if (from === "Stealth Rock" || from === "Spikes") {
+            if (!sideMon.itemRemoved) {
+              sideMon.tookHazardDamageWithoutKnockOff = true;
+              disproveItem(sideMon, "heavydutyboots");
+            }
+            disproveAbility(sideMon, "magicguard");
+            if (from === "Spikes" && !state.field.gravity && !sideMon.groundedByMove && toID(sideMon.item) !== "ironball") {
+              disproveAbility(sideMon, "levitate");
+            }
+          } else if (from === "brn" || from === "psn" || from === "tox" || from === "item: Life Orb") {
+            disproveAbility(sideMon, "magicguard");
+          } else if (from === "Recoil") {
+            disproveAbility(sideMon, "magicguard");
+            disproveAbility(sideMon, "rockhead");
+          } else if (from === "Sandstorm") {
+            for (const ab of ["magicguard", "overcoat", "sandveil", "sandrush", "sandforce"]) disproveAbility(sideMon, ab);
+          } else if (from === "Hail" || from === "Snow") {
+            for (const ab of ["magicguard", "overcoat", "icebody", "snowcloak"]) disproveAbility(sideMon, ab);
+          } else if (!from && state.lastDirectMove && state.lastDirectMove.side !== parsed.side && cond.hpPercent < prevHp) {
+            const dm = state.lastDirectMove;
+            if (!dm.bypassAbility && !state.field.neutralizingGas) {
+              for (const ab of TYPE_IMMUNITY_ABILITIES[dm.type] ?? []) disproveAbility(sideMon, ab);
+              if (dm.type === "Ground" && !dm.bypassGround && !state.field.gravity && !sideMon.groundedByMove && toID(sideMon.item) !== "ironball" && toID(sideMon.item) !== "ringtarget") {
+                disproveAbility(sideMon, "levitate");
+              }
+              if (prevHp === 100 && cond.fainted) disproveAbility(sideMon, "sturdy");
+            }
+          }
+        }
+      }
+      if (parsed.side === state.mySide) {
         const me = state.myTeam.find((m) => m.active);
-        if (me) Object.assign(me, { hpPercent: cond.hpPercent, fainted: cond.fainted, status: cond.status, ...(cond.curHp !== undefined ? { curHp: cond.curHp } : {}), ...(cond.maxHp !== undefined ? { maxHp: cond.maxHp } : {}) });
+        if (me) updateMyMonHp(me, cond);
       }
       return;
     }
     case "-status": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp) opp.status = parts[2] ?? "";
+      const parsed = parseIdent(parts[1] ?? "");
+      if (!parsed) return;
+      const statusCode = parts[2] ?? "";
+      const sideMon = getSideMon(state, parts[1] ?? "");
+      if (sideMon) {
+        sideMon.status = statusCode;
+        const from = fromTag(parts.slice(3));
+        if (from.startsWith("item: ")) sideMon.item = from.slice(6).trim();
+        if (!state.field.neutralizingGas && !state.lastDirectMove?.bypassAbility) {
+          for (const ab of STATUS_IMMUNITY_ABILITIES[statusCode] ?? []) disproveAbility(sideMon, ab);
+        }
+      }
+      if (parsed.side === state.mySide) {
+        const me = state.myTeam.find((m) => m.active);
+        if (me) me.status = statusCode;
+      }
       return;
     }
     case "-curestatus": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp) opp.status = "";
+      const parsed = parseIdent(parts[1] ?? "");
+      if (!parsed) return;
+      const sideMon = getSideMon(state, parts[1] ?? "");
+      if (sideMon) sideMon.status = "";
+      if (parsed.side === state.mySide) {
+        const me = state.myTeam.find((m) => m.active);
+        if (me) me.status = "";
+      }
       return;
     }
     case "-boost":
@@ -372,35 +628,53 @@ export function applyProtocolLine(state, line) {
       const stat = parts[2];
       if (!parsed || !(stat in emptyBoosts())) return;
       const delta = Number(parts[3] ?? 1) * (cmd === "-boost" ? 1 : -1);
-      const target = parsed.side === state.oppSide ? getOpp(state, parts[1] ?? "") : state.myTeam.find((m) => m.active);
-      if (target) target.boosts[stat] = Math.max(-6, Math.min(6, target.boosts[stat] + delta));
+      const sideMon = getSideMon(state, parts[1] ?? "");
+      if (sideMon) sideMon.boosts[stat] = Math.max(-6, Math.min(6, sideMon.boosts[stat] + delta));
+      if (cmd === "-unboost") {
+        recordFromTags(state, parts.slice(3));
+        const from = fromTag(parts.slice(3));
+        if (sideMon && from && !state.field.neutralizingGas && !state.lastDirectMove?.bypassAbility) {
+          for (const ab of ["clearbody", "whitesmoke", "fullmetalbody"]) disproveAbility(sideMon, ab);
+          if (stat === "atk") disproveAbility(sideMon, "hypercutter");
+          if (stat === "def") disproveAbility(sideMon, "bigpecks");
+        }
+      }
+      if (parsed.side === state.mySide) {
+        const me = state.myTeam.find((m) => m.active);
+        if (me) me.boosts[stat] = Math.max(-6, Math.min(6, me.boosts[stat] + delta));
+      }
       return;
     }
     case "-clearallboost":
-      for (const m of state.oppTeam) m.boosts = emptyBoosts();
+      for (const m of state.sideTeams.p1) m.boosts = emptyBoosts();
+      for (const m of state.sideTeams.p2) m.boosts = emptyBoosts();
       for (const m of state.myTeam) m.boosts = emptyBoosts();
       return;
     case "-item": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp && parts[2]) Object.assign(opp, { item: parts[2].trim(), itemRemoved: false });
+      const mon = getSideMon(state, parts[1] ?? "");
+      if (mon && parts[2]) Object.assign(mon, { item: parts[2].trim(), itemRemoved: false, currentStayMoves: [] });
       return;
     }
     case "-enditem": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp) {
-        if (parts[2] && !opp.item) opp.item = parts[2].trim();
-        opp.itemRemoved = true;
+      const mon = getSideMon(state, parts[1] ?? "");
+      if (mon) {
+        if (parts[2] && !mon.item) mon.item = parts[2].trim();
+        mon.itemRemoved = true;
+        mon.currentStayMoves = [];
       }
       return;
     }
     case "-ability": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp && parts[2]) opp.ability = parts[2].trim();
+      const mon = getSideMon(state, parts[1] ?? "");
+      if (mon && parts[2]) {
+        mon.ability = parts[2].trim();
+        if (toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = true;
+      }
       return;
     }
     case "-terastallize": {
-      const opp = getOpp(state, parts[1] ?? "");
-      if (opp && parts[2]) Object.assign(opp, { teraType: parts[2].trim(), terastallized: true });
+      const mon = getSideMon(state, parts[1] ?? "");
+      if (mon && parts[2]) Object.assign(mon, { teraType: parts[2].trim(), terastallized: true });
       const parsed = parseIdent(parts[1] ?? "");
       if (parsed?.side === state.mySide) {
         const me = state.myTeam.find((m) => m.active);
@@ -410,6 +684,7 @@ export function applyProtocolLine(state, line) {
     }
     case "-weather":
       state.field.weather = parts[1] === "none" ? undefined : WEATHER_MAP[toID(parts[1])];
+      recordFromTags(state, parts.slice(2));
       return;
     case "-fieldstart":
     case "-fieldend": {
@@ -417,6 +692,48 @@ export function applyProtocolLine(state, line) {
       const on = cmd === "-fieldstart";
       if (TERRAIN_MAP[id]) state.field.terrain = on ? TERRAIN_MAP[id] : undefined;
       if (id === "trickroom") state.field.trickRoom = on;
+      if (id === "gravity") state.field.gravity = on;
+      if (id === "magicroom") state.field.magicRoom = on;
+      if (on) recordFromTags(state, parts.slice(2));
+      return;
+    }
+    case "-start":
+    case "-activate": {
+      const parsed = parseIdent(parts[1] ?? "");
+      const mon = parts[1] ? getSideMon(state, parts[1]) : undefined;
+      const effect = toID((parts[2] ?? "").replace(/^move:\s*/i, ""));
+      const paradoxMatch = effect.match(/^(protosynthesis|quarkdrive)(atk|def|spa|spd|spe)$/);
+      if (mon) {
+        if (effect === "smackdown" || effect === "ingrain") mon.groundedByMove = true;
+        if (effect === "healblock") mon.healBlocked = true;
+        if (effect === "confusion" && !state.field.neutralizingGas) disproveAbility(mon, "owntempo");
+        if (effect === "stickyweb") {
+          disproveItem(mon, "heavydutyboots");
+          if (!state.field.gravity && !mon.groundedByMove) disproveAbility(mon, "levitate");
+        }
+        if (paradoxMatch) {
+          mon.ability = paradoxMatch[1] === "protosynthesis" ? "Protosynthesis" : "Quark Drive";
+          mon.boostedStat = paradoxMatch[2];
+        }
+      }
+      if (parsed?.side === state.mySide && paradoxMatch) {
+        const me = state.myTeam.find((m) => m.active);
+        if (me) me.boostedStat = paradoxMatch[2];
+      }
+      recordFromTags(state, parts.slice(2), parts[1]);
+      return;
+    }
+    case "-end": {
+      const parsed = parseIdent(parts[1] ?? "");
+      const mon = parts[1] ? getSideMon(state, parts[1]) : undefined;
+      const effect = toID((parts[2] ?? "").replace(/^(move|ability):\s*/i, ""));
+      if (mon && effect === "healblock") mon.healBlocked = false;
+      if (mon && (effect === "protosynthesis" || effect === "quarkdrive")) mon.boostedStat = undefined;
+      if (parsed?.side === state.mySide && (effect === "protosynthesis" || effect === "quarkdrive")) {
+        const me = state.myTeam.find((m) => m.active);
+        if (me) me.boostedStat = undefined;
+      }
+      if (effect === "neutralizinggas") state.field.neutralizingGas = false;
       return;
     }
     case "-sidestart":
@@ -428,16 +745,19 @@ export function applyProtocolLine(state, line) {
     case "faint": {
       const parsed = parseIdent(parts[1] ?? "");
       if (!parsed) return;
-      const target = parsed.side === state.oppSide ? getOpp(state, parts[1] ?? "") : state.myTeam.find((m) => m.active);
-      if (target) Object.assign(target, { hpPercent: 0, fainted: true, active: false });
+      const mon = getSideMon(state, parts[1] ?? "");
+      if (mon) {
+        if (toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = false;
+        Object.assign(mon, { hpPercent: 0, fainted: true, active: false });
+      }
+      if (parsed.side === state.mySide) {
+        const me = state.myTeam.find((m) => m.active);
+        if (me) Object.assign(me, { hpPercent: 0, fainted: true, active: false });
+      }
       return;
     }
     default: {
-      const from = fromTag(parts.slice(1));
-      const opp = parts[1] ? getOpp(state, parts[1]) : undefined;
-      if (!opp) return;
-      if (from.startsWith("ability: ")) opp.ability = from.slice(9).trim();
-      else if (from.startsWith("item: ")) opp.item = from.slice(6).trim();
+      recordFromTags(state, parts.slice(1), parts[1]);
     }
   }
 }

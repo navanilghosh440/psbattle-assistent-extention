@@ -27,7 +27,13 @@ function createManifest(target) {
         ? { scripts: ["background.js"], type: "module" }
         : { service_worker: "background.js", type: "module" },
     action: { default_popup: "popup.html", default_title: "PS Battle Assistant" },
-    content_scripts: [{ matches: MATCHES, js: ["content.js"], css: ["overlay.css"], run_at: "document_start" }],
+    content_scripts:
+      target === "chrome"
+        ? [
+            { matches: MATCHES, js: ["page-hook.js"], run_at: "document_start", world: "MAIN" },
+            { matches: MATCHES, js: ["content.js"], css: ["overlay.css"], run_at: "document_start" },
+          ]
+        : [{ matches: MATCHES, js: ["content.js"], css: ["overlay.css"], run_at: "document_start" }],
     web_accessible_resources: [{ resources: ["page-hook.js"], matches: MATCHES }],
   };
   if (target === "firefox") {

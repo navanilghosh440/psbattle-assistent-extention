@@ -60,6 +60,28 @@ test("buffers |poke| entries when player is p2 and |request| arrives later", () 
   );
 });
 
+test("tracks p1 opponent switches in Random Battles when player is p2 and |request| arrives after switch", () => {
+  const state = createInitialBattleState("battle-gen9randombattle-2724427566");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] Random Battle",
+      "|switch|p1a: Mienshao|Mienshao, L83, M|100/100",
+      "|switch|p2a: Chesnaught|Chesnaught, L84, F|285/285",
+      '|request|{"side":{"id":"p2","pokemon":[{"details":"Chesnaught, L84, F","condition":"285/285","active":true,"stats":{"atk":220,"def":250,"spa":140,"spd":170,"spe":156},"moves":["woodhammer","knockoff","bodypress","synthesis"],"baseAbility":"bulletproof","item":"leftovers"}]}}',
+      "|turn|1",
+    ].join("\n"),
+  );
+
+  assert.equal(state.mySide, "p2");
+  assert.equal(state.oppSide, "p1");
+  assert.deepEqual(
+    state.oppTeam.map((m) => m.species),
+    ["Mienshao"],
+  );
+  assert.equal(state.myTeam[0].species, "Chesnaught");
+});
+
 test("ignores priority moves when inferring opponent speed", () => {
   const state = createInitialBattleState("battle-gen9ou-100");
   applyProtocolChunk(
@@ -92,4 +114,25 @@ test("flags hazard damage on opponent switch-in when item was not knocked off", 
 
   assert.equal(state.oppTeam[0].hpPercent, 88);
   assert.equal(state.oppTeam[0].tookHazardDamageWithoutKnockOff, true);
+
+  applyProtocolChunk(state, "|-status|p2a: Dragapult|brn|[from] item: Flame Orb");
+  assert.equal(state.oppTeam[0].status, "brn");
+  assert.equal(state.oppTeam[0].item, "Flame Orb");
+});
+
+test("updates curHp on switch/-sethp without letting percentage conditions clobber maxHp", () => {
+  const state = createInitialBattleState("battle-gen9ou-hp");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Regirock, L82","condition":"252/252","active":true,"stats":{"atk":200,"def":350,"spa":100,"spd":200,"spe":90},"moves":["Body Press"]}]}}',
+      "|switch|p1a: Regirock|Regirock, L82|180/252",
+      "|-sethp|p1a: Regirock|24/100",
+    ].join("\n"),
+  );
+
+  assert.equal(state.myTeam[0].maxHp, 252);
+  assert.equal(state.myTeam[0].hpPercent, 24);
+  assert.equal(state.myTeam[0].curHp, 60);
 });

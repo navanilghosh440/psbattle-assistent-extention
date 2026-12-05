@@ -1,4 +1,122 @@
 import { calculate, Field, Generations, Move, Pokemon, Side, toID } from "@smogon/calc";
+import { isAbilityDisproven, isItemDisproven } from "./set-predictor.js";
+
+const resolveItem = (gen, raw) => (raw ? (gen.items.get(toID(raw))?.name ?? raw) : undefined);
+const resolveAbility = (gen, raw) => (raw ? (gen.abilities.get(toID(raw))?.name ?? raw) : undefined);
+
+const IN_BATTLE_FORM_BASES = new Set([
+  "aegislash", "castform", "cherrim", "cramorant", "darmanitan", "darmanitangalar",
+  "eiscue", "greninja", "meloetta", "mimikyu", "minior", "morpeko", "necrozma",
+  "ogerpon", "palafin", "terapagos", "wishiwashi", "zygarde",
+]);
+
+/**
+ * Returns toggleable alternate forms for a species in the given generation/format.
+ */
+export function getAvailableForms(genNum, species, formatId = "") {
+  if (!species) return [];
+  try {
+    const gen = Generations.get(genNum);
+    const isWildcard = species.endsWith("-*");
+    const clean = species.replace(/-\*$/, "").trim();
+    const spec = gen.species.get(toID(clean));
+    if (!spec) return [];
+    const base = spec.baseSpecies ? (gen.species.get(toID(spec.baseSpecies)) ?? spec) : spec;
+    const baseId = toID(base.name);
+    const allowMegas = genNum <= 7 || /natdex|nationaldex|champions/i.test(formatId);
+    const rawList = [base.name, ...(base.otherFormes ?? [])];
+    const seen = new Set();
+    const forms = [];
+    for (const name of rawList) {
+      if (/-Both$/i.test(name)) continue;
+      if (genNum !== 8 && /-Gmax$/i.test(name)) continue;
+      const isMegaOrPrimal = /-(Mega(-[XY])?|Primal)$/i.test(name);
+      if (isMegaOrPrimal && !allowMegas) continue;
+      if (!isWildcard && !isMegaOrPrimal && !IN_BATTLE_FORM_BASES.has(baseId) && name !== spec.name) continue;
+      const entry = gen.species.get(toID(name));
+      if (!entry || seen.has(toID(entry.name))) continue;
+      seen.add(toID(entry.name));
+      forms.push(entry.name);
+    }
+    return forms;
+  } catch {
+    return [];
+  }
+}
+
+function getHighestStatKey(stats) {
+  const order = ["atk", "def", "spa", "spd", "spe"];
+  let bestKey = "atk";
+  let bestVal = -1;
+  for (const key of order) {
+    const val = stats?.[key] ?? 0;
+    if (val > bestVal) {
+      bestVal = val;
+      bestKey = key;
+    }
+  }
+  return bestKey;
+}
+
+function applyParadoxBoost(p, field, ability, item, knownBoostedStat) {
+  const abId = toID(ability);
+  if (abId !== "protosynthesis" && abId !== "quarkdrive") return;
+
+  if (knownBoostedStat) {
+    p.abilityOn = true;
+    p.boostedStat = knownBoostedStat;
+    return;
+  }
+
+  const weatherMatch = abId === "protosynthesis" && (field?.weather === "Sun" || field?.weather === "Harsh Sunshine");
+  const terrainMatch = abId === "quarkdrive" && field?.terrain === "Electric";
+  const hasBooster = toID(item) === "boosterenergy";
+
+  if (weatherMatch || terrainMatch) {
+    p.abilityOn = true;
+    p.boostedStat = getHighestStatKey(p.stats);
+  } else if (hasBooster) {
+    // Booster Energy consumes itself immediately on entry, doubling Acrobatics & boosting highest stat.
+    p.item = undefined;
+    p.abilityOn = true;
+    p.boostedStat = getHighestStatKey(p.stats);
+  }
+}
+
+/**
+ * Computes effective battle Speed including stages, Choice Scarf, Tailwind, Paradox boost, and Paralysis.
+ */
+export function computeEffectiveSpeed(genNum, calcPokemon, sideCond) {
+  let spe = calcPokemon?.stats?.spe ?? 0;
+  if (!spe) return 0;
+
+  const boost = calcPokemon.boosts?.spe ?? 0;
+  if (boost > 0) spe = Math.floor((spe * (2 + boost)) / 2);
+  else if (boost < 0) spe = Math.floor((spe * 2) / (2 - boost));
+
+  if (calcPokemon.abilityOn && calcPokemon.boostedStat === "spe") {
+    spe = Math.floor(spe * 1.5);
+  }
+  if (toID(calcPokemon.item) === "choicescarf") {
+    spe = Math.floor(spe * 1.5);
+  }
+  if (sideCond?.tailwind) {
+    spe = spe * 2;
+  }
+  if (calcPokemon.status === "par" && toID(calcPokemon.ability) !== "quickfeet") {
+    spe = Math.floor(spe * (genNum >= 7 ? 0.5 : 0.25));
+  }
+  return spe;
+}
+
+function formatKoShort(koText) {
+  if (!koText) return "";
+  return koText
+    .replace(/\bguaranteed\s+/i, "")
+    .replace(/\bchance to\s+/i, "")
+    .replace(/\s+after\s+.+$/i, "+")
+    .trim();
+}
 
 function buildCalcSide(cond) {
   return new Side({
@@ -23,53 +141,96 @@ function buildField(state, attackerIsMe) {
   });
 }
 
-function buildPlayerPokemon(gen, mon) {
+function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
   try {
-    const clean = mon.species.replace(/-\*$/, "").trim();
+    const opts = typeof optsOrTera === "object" && optsOrTera !== null ? optsOrTera : { myTera: Boolean(optsOrTera) };
+    const cleanOrig = mon.species.replace(/-\*$/, "").trim();
+    const overrideSpecies = opts.mySpecies?.replace(/-\*$/, "").trim();
+    const isFormOverride = Boolean(overrideSpecies && toID(overrideSpecies) !== toID(cleanOrig) && gen.species.get(toID(overrideSpecies)));
+    const clean = isFormOverride ? overrideSpecies : cleanOrig;
     if (!gen.species.get(toID(clean))) return null;
+
     const levelMatch = mon.details.match(/L(\d+)/i);
+    const useTera = mon.terastallized || opts.myTera;
+    const resolvedAbility = resolveAbility(gen, mon.ability);
+    const resolvedItem = resolveItem(gen, mon.item);
     const p = new Pokemon(gen, clean, {
       level: levelMatch ? Number(levelMatch[1]) : 100,
-      item: mon.item || undefined,
-      ability: mon.ability || undefined,
-      teraType: mon.terastallized ? mon.teraType : undefined,
+      item: resolvedItem,
+      ability: resolvedAbility,
+      teraType: useTera ? mon.teraType : undefined,
       status: mon.status || undefined,
       boosts: mon.boosts,
     });
-    // Overwrite calculated stats with exact values sent by Showdown |request|.
-    if (mon.maxHp > 0) {
-      p.rawStats.hp = p.stats.hp = mon.maxHp;
-      p.originalCurHP = Math.max(1, Math.min(mon.maxHp, mon.curHp));
+    if (isFormOverride) {
+      p.originalCurHP = Math.max(1, Math.round(((mon.hpPercent ?? 100) / 100) * p.maxHP()));
+    } else {
+      // Overwrite calculated stats with exact values sent by Showdown |request|.
+      if (mon.maxHp > 0) {
+        p.rawStats.hp = p.stats.hp = mon.maxHp;
+        p.originalCurHP = Math.max(1, Math.min(mon.maxHp, mon.curHp));
+      }
+      for (const s of ["atk", "def", "spa", "spd", "spe"]) {
+        if (mon.stats[s] > 0) p.rawStats[s] = p.stats[s] = mon.stats[s];
+      }
     }
-    for (const s of ["atk", "def", "spa", "spd", "spe"]) {
-      if (mon.stats[s] > 0) p.rawStats[s] = p.stats[s] = mon.stats[s];
-    }
+    applyParadoxBoost(p, fieldState, resolvedAbility, resolvedItem, mon.boostedStat);
     return p;
   } catch {
     return null;
   }
 }
 
-function buildOpponentPokemon(gen, opp, pred) {
+function buildOpponentPokemon(gen, opp, pred, opts = {}) {
   try {
-    const clean = opp.species.replace(/-\*$/, "").trim();
+    const notes = opts.notes ?? {};
+    const targetSpecies = notes.species || opts.oppSpecies || opp.species;
+    const clean = targetSpecies.replace(/-\*$/, "").trim();
     if (!gen.species.get(toID(clean))) return null;
+
+    const fallbackPredItem = pred.set.items.find((it) => !isItemDisproven(opp, it)) ?? opts.fallbackItem;
+    const effectiveItem = opp.itemRemoved
+      ? undefined
+      : opp.item
+        ? opp.item
+        : notes.item !== undefined
+          ? (notes.item || undefined)
+          : fallbackPredItem;
+    const fallbackPredAbility = pred.set.abilities.find((ab) => !isAbilityDisproven(opp, ab)) ?? opts.fallbackAbility;
+    const effectiveAbility = opp.ability ?? notes.ability ?? fallbackPredAbility;
+    const predictedTera = (opp.terastallized ? opp.teraType : undefined) ?? notes.teraType ?? opp.teraType ?? pred.set.teraTypes[0];
+    const teraType = opp.terastallized ? opp.teraType : (opts.oppTera ? predictedTera : undefined);
+    const boostAdd = opts.oppBoost ?? 0;
+    const boosts = {
+      ...opp.boosts,
+      atk: Math.max(-6, Math.min(6, (opp.boosts.atk ?? 0) + boostAdd)),
+      spa: Math.max(-6, Math.min(6, (opp.boosts.spa ?? 0) + boostAdd)),
+    };
+    const resolvedAbility = resolveAbility(gen, effectiveAbility);
+    const resolvedItem = resolveItem(gen, effectiveItem);
     const p = new Pokemon(gen, clean, {
       level: opp.level || pred.set.level || 100,
-      item: (opp.itemRemoved ? undefined : (opp.item ?? pred.set.items[0])) || undefined,
-      ability: (opp.ability ?? pred.set.abilities[0]) || undefined,
-      teraType: opp.terastallized ? opp.teraType : undefined,
+      item: resolvedItem,
+      ability: resolvedAbility,
+      teraType,
       nature: pred.set.nature || "Hardy",
       evs: pred.set.evs,
       ivs: pred.set.ivs,
-      boosts: opp.boosts,
+      boosts,
       status: opp.status || undefined,
     });
     p.originalCurHP = Math.max(1, Math.round((opp.hpPercent / 100) * p.maxHP()));
+    applyParadoxBoost(p, opts.fieldState, resolvedAbility, resolvedItem, opp.boostedStat);
     return p;
   } catch {
     return null;
   }
+}
+
+function extractRolls(damage) {
+  if (typeof damage === "number") return [damage];
+  if (Array.isArray(damage) && typeof damage[0] === "number") return damage;
+  return [];
 }
 
 function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability) {
@@ -78,12 +239,15 @@ function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability)
     if (!move.bp && move.category === "Status") {
       return {
         moveName: move.name || moveName,
+        isStatus: true,
         minDamage: 0,
         maxDamage: 0,
         minPercent: 0,
         maxPercent: 0,
+        rolls: [],
         koText: "Status",
-        desc: `${move.name || moveName} (Status)`,
+        koShort: "Status",
+        desc: "Status",
         moveProbability,
       };
     }
@@ -93,7 +257,7 @@ function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability)
     const defMaxHp = defender.maxHP() || 1;
     const minPercent = Math.round((minDamage / defMaxHp) * 1000) / 10;
     const maxPercent = Math.round((maxDamage / defMaxHp) * 1000) / 10;
-    let koText = "Immune / 0%";
+    let koText = "Immune";
     if (maxDamage > 0) {
       try {
         koText = res.kochance(false).text || "";
@@ -101,15 +265,19 @@ function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability)
         koText = "";
       }
     }
+    const koShort = formatKoShort(koText);
 
     return {
       moveName: res.move.name || moveName,
+      isStatus: false,
       minDamage,
       maxDamage,
       minPercent,
       maxPercent,
+      rolls: extractRolls(res.damage),
       koText,
-      desc: `${minPercent}–${maxPercent}%${koText ? ` (${koText})` : ""}`,
+      koShort,
+      desc: `${minPercent}–${maxPercent}%${koShort ? ` (${koShort})` : ""}`,
       moveProbability,
     };
   } catch {
@@ -117,12 +285,19 @@ function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability)
   }
 }
 
-function collectCandidateMovesForSet(pred, prediction) {
+function collectCandidateMovesForSet(pred, prediction, pinnedMoves = []) {
   const probById = new Map(prediction.moves.map((m) => [toID(m.value), m.probability]));
   const seen = new Set();
   const out = [];
 
   for (const m of prediction.pokemon.moves) {
+    const id = toID(m);
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push({ name: m, prob: 1 });
+    }
+  }
+  for (const m of pinnedMoves) {
     const id = toID(m);
     if (!seen.has(id)) {
       seen.add(id);
@@ -138,43 +313,85 @@ function collectCandidateMovesForSet(pred, prediction) {
       }
     }
   }
-  return out.sort((a, b) => b.prob - a.prob).slice(0, 6);
+  return out.sort((a, b) => b.prob - a.prob).slice(0, 10);
 }
 
-export function calculateMatchups(state, myActive, prediction, topSetCount = 3) {
+export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opts = {}) {
   const gen = Generations.get(state.gen);
-  const myCalcMon = buildPlayerPokemon(gen, myActive);
+  const myCalcMon = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies }, state.field);
   if (!myCalcMon) return [];
 
+  const mySideCond = state.sides[state.mySide ?? "p1"];
+  const oppSideCond = state.sides[state.oppSide ?? "p2"];
   const fieldAttacking = buildField(state, true);
   const fieldDefending = buildField(state, false);
+  const notes = opts.notes ?? prediction.notes ?? {};
+  const pinnedMoves = notes.pinnedMoves ?? [];
   const results = [];
 
+  const mySpe = computeEffectiveSpeed(state.gen, myCalcMon, mySideCond);
+  const oppSpeSamples = [];
+
   for (const pred of prediction.sets.slice(0, topSetCount)) {
-    const oppCalcMon = buildOpponentPokemon(gen, prediction.pokemon, pred);
+    const fallbackItem = prediction.items[0]?.value;
+    const fallbackAbility = prediction.abilities[0]?.value;
+    const oppCalcMon = buildOpponentPokemon(gen, prediction.pokemon, pred, { ...opts, notes, fallbackItem, fallbackAbility, fieldState: state.field });
     if (!oppCalcMon) continue;
 
-    const myMovesToOpp = myActive.moves
+    const oppSpe = computeEffectiveSpeed(state.gen, oppCalcMon, oppSideCond);
+    oppSpeSamples.push(oppSpe);
+    if (!prediction.pokemon.item && !prediction.pokemon.itemRemoved && notes.item === undefined) {
+      const hasScarfOpt = pred.set.items.some((it) => toID(it) === "choicescarf");
+      if (hasScarfOpt && toID(oppCalcMon.item) !== "choicescarf") {
+        oppSpeSamples.push(Math.floor(oppSpe * 1.5));
+      }
+    }
+
+    const myMovesToOpp = myMon.moves
       .map((m) => safeCalcMove(gen, myCalcMon, oppCalcMon, m, fieldAttacking))
       .filter(Boolean)
       .sort((a, b) => b.maxPercent - a.maxPercent);
 
-    const oppMovesToMe = collectCandidateMovesForSet(pred, prediction)
+    const oppMovesToMe = collectCandidateMovesForSet(pred, prediction, pinnedMoves)
       .map((m) => safeCalcMove(gen, oppCalcMon, myCalcMon, m.name, fieldDefending, m.prob))
       .filter(Boolean)
       .sort((a, b) => b.maxPercent - a.maxPercent);
 
+    const resolvedItem = prediction.pokemon.itemRemoved
+      ? "None (removed)"
+      : prediction.pokemon.item
+        ? prediction.pokemon.item
+        : notes.item !== undefined
+          ? (notes.item || "None (noted)")
+          : (pred.set.items.find((it) => !isItemDisproven(prediction.pokemon, it)) ?? prediction.items[0]?.value ?? "Unknown");
+
     results.push({
       setName: pred.set.name,
       setProbability: pred.probability,
-      item: prediction.pokemon.itemRemoved
-        ? "None (removed)"
-        : (prediction.pokemon.item ?? pred.set.items[0] ?? "Unknown"),
-      ability: prediction.pokemon.ability ?? pred.set.abilities[0] ?? "Unknown",
-      teraType: prediction.pokemon.teraType ?? pred.set.teraTypes[0],
+      species: oppCalcMon.name,
+      item: resolvedItem,
+      ability:
+        prediction.pokemon.ability ??
+        notes.ability ??
+        pred.set.abilities.find((ab) => !isAbilityDisproven(prediction.pokemon, ab)) ??
+        prediction.abilities[0]?.value ??
+        "Unknown",
+      teraType:
+        (prediction.pokemon.terastallized ? prediction.pokemon.teraType : undefined) ??
+        notes.teraType ??
+        prediction.pokemon.teraType ??
+        pred.set.teraTypes[0],
+      mySpe,
+      oppSpe,
       myMovesToOpp,
       oppMovesToMe,
     });
+  }
+
+  const minOppSpe = oppSpeSamples.length ? Math.min(...oppSpeSamples) : undefined;
+  const maxOppSpe = oppSpeSamples.length ? Math.max(...oppSpeSamples) : undefined;
+  for (const r of results) {
+    r.oppSpeRange = minOppSpe !== undefined ? { min: minOppSpe, max: maxOppSpe } : undefined;
   }
 
   return results;
