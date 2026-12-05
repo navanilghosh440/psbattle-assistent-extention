@@ -1,54 +1,62 @@
 # PS Battle Assistant
 
-Plain-JavaScript cross-browser WebExtension (Chrome, Edge, Brave, Firefox) for Pokémon Showdown that watches battles over WebSocket, predicts opponent sets as clues are revealed, and computes live damage matchups via `@smogon/calc`.
+A browser extension and userscript for Pokémon Showdown that watches live battles, narrows down opponent sets as clues appear, and shows two-way `@smogon/calc` damage and KO chances right inside the battle tab.
 
-## One-Click Install (Chrome / Edge / Firefox — Free, No Local Files)
+## What It Does
 
-1. Install **Tampermonkey** or **Violentmonkey** from your browser's extension store (in Chrome, enable **Allow User Scripts** or **Developer mode** in `chrome://extensions` if prompted by your userscript manager).
-2. Click to install directly from GitHub:
-   - [Install PS Battle Assistant Userscript](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest/download/ps-battle-assistant.user.js) (or browse all assets on [Latest Release](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest))
-3. Play on `play.pokemonshowdown.com` (`*.psim.us`) — the script runs directly from your browser storage and auto-updates from GitHub, so you don't need to keep this repository on your machine.
+- **Team Bar & Sprites:** Shows both teams' remaining HP and fainted status, using Pokémon sprites for the opponent (falling back to names if a sprite fails to load).
+- **Live Set Prediction:** Pulls Smogon and Random Battle sets from `data.pkmn.cc` for the active format and updates odds as moves, items, abilities, hazards, and Tera types are revealed (for example, ruling out Choice items after two different moves or Heavy-Duty Boots after Stealth Rock damage).
+- **Interactive Notes:** Click any opponent item, ability, Tera type, form, or move slot to pin or override your own read without losing the underlying odds.
+- **Speed & Two-Way Damage Calcs:** Shows the opponent's most likely Speed and calculates both your moves into them and their likely moves into you, with roll inspection and quick `+1` / `+2` / Tera toggles.
+- **Chats Stay Accessible:** Docks over the battle log pane and minimizes with a single click (`–`) whenever you want to read or type in chat.
 
-*(Optional settings **Set Custom Sets URL** and **Clear Cached Sets** are available in the Tampermonkey / Violentmonkey extension menu.)*
+## Install (Chrome, Edge, Firefox)
 
-## Commands (Offline Ready)
+The easiest way to run it without keeping any files on your computer is the userscript build:
+
+1. Install **Tampermonkey** or **Violentmonkey** from your browser's extension store.
+   *(In Chrome, open `chrome://extensions`, click **Details** on Tampermonkey/Violentmonkey, and turn on **Allow user scripts**.)*
+2. Click to install from the latest GitHub release:
+   - [Install PS Battle Assistant Userscript](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest/download/ps-battle-assistant.user.js)
+3. Open a battle on `play.pokemonshowdown.com` (or `*.psim.us`). Updates are pulled automatically from [Releases](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest).
+
+You can also download prebuilt `ps-battle-assistant-chrome.zip` and `ps-battle-assistant-firefox.zip` packages from the [Latest Release](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest) page if you prefer loading the extension unpacked.
+
+> Custom set server URLs and cache clearing are available in the extension popup (for unpacked installs) or in the Tampermonkey/Violentmonkey menu (**Set Custom Sets URL** / **Clear Cached Sets**).
+
+## Local Development & Offline Simulator
+
+Requires Node.js (and Python 3 if you want to run the offline mock Showdown server).
 
 ```bash
-npm test          # Run unit + end-to-end tests (node --test tests/*.test.js)
-npm run build     # Bundle src/ into dist/chrome/, dist/firefox/, and ps-battle-assistant.user.js
-npm run check     # Run npm test + npm run build (run after every edit)
-npm run sim       # Start Python offline mock Showdown server at http://127.0.0.1:8787
+npm install
+npm test          # Run unit and integration tests
+npm run build     # Build dist/chrome/, dist/firefox/, and ps-battle-assistant.user.js
+npm run check     # Run tests + build together
+npm run sim       # Start the offline mock Showdown server on http://127.0.0.1:8787
 ```
 
-## Architecture & File Map
+### Loading Unpacked Locally
 
-Pipeline: `Showdown WebSocket` → `page-hook.js` → `content.js` → `protocol-parser.js` → `set-provider.js` (`background.js` proxy) → `set-predictor.js` → `damage-calc.js` → `#ps-battle-assistant` overlay.
+1. Run `npm run check`.
+2. **Chrome / Edge / Brave:** Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** on `dist/chrome/`.
+3. **Firefox:** Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, and pick `dist/firefox/manifest.json`.
+4. To test offline without connecting to Showdown, run `npm run sim`, open `http://127.0.0.1:8787`, and step through the built-in OU or Random Battle fixtures.
 
-- `src/core/protocol-parser.js` — `parseFormatInfo`, `createInitialBattleState`, `applyProtocolLine`, `applyProtocolChunk`. Buffers `|poke|` per side until `|request|` reveals `mySide`, and tracks moves, items, abilities, tera, boosts, hazards, weather/terrain, and speed clues.
-- `src/core/set-provider.js` — `FormatSetProvider`. Loads **only the active format** (`sets/<format>.json` or `randbats/<format>.json`), LRU-caches up to 3 formats, and falls back gracefully if offline/unlisted.
-- `src/core/set-predictor.js` — `predictPokemonSets`. Bayesian posterior over candidate sets (moves, items, Choice disproof on 2+ moves, Boots disproof on hazard dmg, abilities, tera, speed benchmarks).
-- `src/core/damage-calc.js` — `calculateMatchups`. Wraps `@smogon/calc` for Player→Opp and Opp→Player % damage & KO chances.
-- `src/extension/browser-api.js` — `extApi` shim (`__psAssistantApi ?? browser ?? chrome`).
-- `src/extension/userscript-shim.js` & `userscript-entry.js` — `GM_*` storage/fetch/CSS/WebSocket bridge for `ps-battle-assistant.user.js`.
-- `src/extension/page-hook.js` — Injected at `document_start`; wraps `window.WebSocket` to forward protocol frames via `window.postMessage`.
-- `src/extension/background.js` — MV3 `FETCH_URL` proxy + `storage.local` cache (max 3 formats; skips `localhost`).
-- `src/extension/content.js` & `overlay.css` — Room manager + floating HUD. Uses `${location.origin}/api` on `localhost`/`127.0.0.1`, else `https://data.pkmn.cc`.
-- `src/extension/popup.html` & `popup.js` — Optional Set API base URL override + cache clear.
-- `scripts/build.mjs` — `esbuild` (`format: "iife"`) + emits Chrome/Firefox MV3 manifests into `dist/chrome/` and `dist/firefox/`, plus `ps-battle-assistant.user.js`.
-- `sim/server.py`, `sim/index.html`, `sim/fixtures/` — Zero-dep Python stdlib offline HTTP + WebSocket mock Showdown server with OU & Random Battle fixtures.
-- `tests/*.test.js` — Unit & end-to-end integration tests (`node --test`).
+## Project Layout
 
-## Key Invariants (For OpenCode / Contributors)
+- `src/core/protocol-parser.js`: Parses Showdown WebSocket protocol lines into battle state (teams, HP, moves, items, abilities, hazards, weather/terrain, boosts, speed clues).
+- `src/core/set-provider.js`: Fetches and caches sets for the active format (up to 3 formats cached).
+- `src/core/set-predictor.js`: Scores candidate sets against revealed battle clues and user-pinned notes.
+- `src/core/damage-calc.js`: Wraps `@smogon/calc` for damage ranges, KO odds, forms, sprite URLs, and effective Speed.
+- `src/extension/`: Browser extension UI (`content.js`, `overlay.css`), WebSocket hook (`page-hook.js`), background fetch/cache worker (`background.js`), popup, and Tampermonkey/Violentmonkey bridge (`userscript-shim.js`).
+- `scripts/build.mjs`: Bundles everything with `esbuild` (`iife` format) into Chrome, Firefox, and userscript outputs.
+- `sim/`: Zero-dependency Python mock Showdown server and offline battle/set fixtures.
+- `tests/`: Automated unit and end-to-end tests (`node --test`).
 
-1. Keep `format: "iife"` in `scripts/build.mjs` so content scripts and page hooks work identically in Chrome and Firefox.
-2. `buildPlayerPokemon()` in `src/core/damage-calc.js` overwrites `rawStats` and `stats` from `|request|` JSON—keep this intact.
-3. Only pass `teraType` to `@smogon/calc` `new Pokemon()` when `terastallized === true`.
-4. Only cache the active `formatId` (max 3 formats in `FormatSetProvider` and `background.js`).
-5. `npm test` and `npm run sim` must stay 100% network-free.
+### Development Notes
 
-## Load & Test Offline
-
-1. Run `npm run check` (and re-run + click **Reload** in the browser extensions page whenever you edit `src/`).
-2. **Chrome / Edge / Brave**: `chrome://extensions` → Developer mode → **Load unpacked** → `dist/chrome`.
-3. **Firefox**: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → `dist/firefox/manifest.json`.
-4. In another terminal run `npm run sim`, open `http://127.0.0.1:8787`, and click **Next Turn Step** to test set predictions and damage calcs with no internet.
+- Keep `esbuild` output in `iife` format so `content.js` and `page-hook.js` work cleanly in both Chrome and Firefox.
+- Keep `buildPlayerPokemon()` in `src/core/damage-calc.js` reading your exact stats from `|request|` JSON whenever available.
+- Only pass `teraType` to `@smogon/calc` when a Pokémon has actually Terastallized (or the user toggles the Tera preview button).
+- Keep `npm test` and `npm run sim` completely offline.
