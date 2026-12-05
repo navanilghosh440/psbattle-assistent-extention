@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PS Battle Assistant
-// @namespace    https://github.com/navanilghosh440/ps-battle-extention
-// @version      0.1.0
+// @namespace    https://github.com/navanilghosh440/psbattle-assistent-extention
+// @version      0.1.1
 // @description  Predicts opponent Pokémon Showdown sets dynamically and calculates live damage matchups.
 // @author       navanilghosh440
 // @match        *://play.pokemonshowdown.com/*
@@ -21,10 +21,10 @@
 // @connect      127.0.0.1
 // @connect      *
 // @run-at       document-start
-// @homepageURL  https://github.com/navanilghosh440/ps-battle-extention
-// @supportURL   https://github.com/navanilghosh440/ps-battle-extention/issues
-// @downloadURL  https://raw.githubusercontent.com/navanilghosh440/ps-battle-extention/main/ps-battle-assistant.user.js
-// @updateURL    https://raw.githubusercontent.com/navanilghosh440/ps-battle-extention/main/ps-battle-assistant.user.js
+// @homepageURL  https://github.com/navanilghosh440/psbattle-assistent-extention
+// @supportURL   https://github.com/navanilghosh440/psbattle-assistent-extention/issues
+// @downloadURL  https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest/download/ps-battle-assistant.user.js
+// @updateURL    https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest/download/ps-battle-assistant.user.js
 // ==/UserScript==
 (() => {
   var __create = Object.create;
@@ -23293,13 +23293,26 @@
   function installPageWsHook() {
     const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     if (pageWin.__psBattleAssistantWsHooked) return;
+    const hookCode = true ? '(() => {\n  // src/extension/page-hook.js\n  (() => {\n    if (window.__psBattleAssistantWsHooked) return;\n    window.__psBattleAssistantWsHooked = true;\n    const OrigWebSocket = window.WebSocket;\n    if (!OrigWebSocket) return;\n    let contentReady = false;\n    const pendingFrames = [];\n    window.addEventListener("message", (event) => {\n      if (event.data?.source !== "ps-assistant-ready") return;\n      if (event.source !== window && event.origin !== window.location.origin) return;\n      if (contentReady) return;\n      contentReady = true;\n      while (pendingFrames.length) {\n        window.postMessage({ source: "ps-assistant-ws", payload: pendingFrames.shift() }, "*");\n      }\n    });\n    function emitPayload(payload) {\n      if (contentReady) {\n        window.postMessage({ source: "ps-assistant-ws", payload }, "*");\n      } else {\n        pendingFrames.push(payload);\n        if (pendingFrames.length > 250) pendingFrames.shift();\n      }\n    }\n    function HookedWebSocket(url, protocols) {\n      const ws = protocols !== void 0 ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);\n      ws.addEventListener("message", (event) => {\n        if (typeof event.data === "string") {\n          emitPayload(event.data);\n        }\n      });\n      return ws;\n    }\n    HookedWebSocket.prototype = OrigWebSocket.prototype;\n    Object.setPrototypeOf(HookedWebSocket, OrigWebSocket);\n    window.WebSocket = HookedWebSocket;\n  })();\n})();\n' : "";
+    const container = document.head || document.documentElement;
+    if (hookCode && container) {
+      try {
+        const script = document.createElement("script");
+        script.textContent = hookCode;
+        container.appendChild(script);
+        script.remove();
+      } catch {
+      }
+    }
+    if (pageWin.__psBattleAssistantWsHooked) return;
     pageWin.__psBattleAssistantWsHooked = true;
     const OrigWebSocket = pageWin.WebSocket;
     if (!OrigWebSocket) return;
     let contentReady = false;
     const pendingFrames = [];
     window.addEventListener("message", (event) => {
-      if (event.source !== window || event.data?.source !== "ps-assistant-ready") return;
+      if (event.data?.source !== "ps-assistant-ready") return;
+      if (event.source !== window && event.origin !== window.location.origin) return;
       if (contentReady) return;
       contentReady = true;
       while (pendingFrames.length) {
@@ -25451,7 +25464,8 @@
     render();
   }
   window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
+    const fromSameWindow = event.source === window || typeof unsafeWindow !== "undefined" && event.source === unsafeWindow || event.origin === location.origin;
+    if (!fromSameWindow) return;
     const data = event.data;
     if (typeof data?.payload === "string" && (data.source === "ps-assistant-ws" || data.source === "ps-assistant-sim")) {
       handleRawPayload(data.payload);

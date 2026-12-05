@@ -19,7 +19,18 @@ jobs:
           node-version: "24"
           cache: "npm"
       - run: npm ci
+      - name: Compute release userscript version
+        id: ver
+        run: |
+          BASE_VER=$(node -p "require('./package.json').version")
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${BASE_VER}.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
       - run: npm run check
+        env:
+          USERSCRIPT_VERSION: ${{ steps.ver.outputs.version }}
       - name: Package extension zips
         run: |
           mkdir -p release-assets

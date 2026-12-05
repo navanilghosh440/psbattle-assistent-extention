@@ -9,7 +9,8 @@
   const pendingFrames = [];
 
   window.addEventListener("message", (event) => {
-    if (event.source !== window || event.data?.source !== "ps-assistant-ready") return;
+    if (event.data?.source !== "ps-assistant-ready") return;
+    if (event.source !== window && event.origin !== window.location.origin) return;
     if (contentReady) return;
     contentReady = true;
     while (pendingFrames.length) {

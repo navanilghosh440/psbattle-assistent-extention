@@ -1,6 +1,6 @@
 {
   "name": "ps-battle-assistant",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cross-browser WebExtension for Pokémon Showdown that predicts opponent sets and calculates live damage matchups.",
   "type": "module",
   "private": true,

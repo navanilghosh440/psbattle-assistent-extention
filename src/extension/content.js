@@ -487,7 +487,11 @@ function handleRawPayload(raw) {
 }
 
 window.addEventListener("message", (event) => {
-  if (event.source !== window) return;
+  const fromSameWindow =
+    event.source === window ||
+    (typeof unsafeWindow !== "undefined" && event.source === unsafeWindow) ||
+    event.origin === location.origin;
+  if (!fromSameWindow) return;
   const data = event.data;
   if (typeof data?.payload === "string" && (data.source === "ps-assistant-ws" || data.source === "ps-assistant-sim")) {
     handleRawPayload(data.payload);

@@ -6,7 +6,7 @@ Plain-JavaScript cross-browser WebExtension (Chrome, Edge, Brave, Firefox) for P
 
 1. Install **Tampermonkey** or **Violentmonkey** from your browser's extension store (in Chrome, enable **Allow User Scripts** or **Developer mode** in `chrome://extensions` if prompted by your userscript manager).
 2. Click to install directly from GitHub:
-   - [Install PS Battle Assistant Userscript](https://raw.githubusercontent.com/navanilghosh440/ps-battle-extention/main/ps-battle-assistant.user.js) (or download prebuilt `.zip` / `.user.js` assets from [Latest Release](https://github.com/navanilghosh440/ps-battle-extention/releases/latest))
+   - [Install PS Battle Assistant Userscript](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest/download/ps-battle-assistant.user.js) (or browse all assets on [Latest Release](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest))
 3. Play on `play.pokemonshowdown.com` (`*.psim.us`) — the script runs directly from your browser storage and auto-updates from GitHub, so you don't need to keep this repository on your machine.
 
 *(Optional settings **Set Custom Sets URL** and **Clear Cached Sets** are available in the Tampermonkey / Violentmonkey extension menu.)*

@@ -7,8 +7,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
 const distDir = path.join(rootDir, "dist");
 const pkg = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
-const REPO_URL = "https://github.com/navanilghosh440/ps-battle-extention";
-const RAW_USERSCRIPT_URL = "https://raw.githubusercontent.com/navanilghosh440/ps-battle-extention/main/ps-battle-assistant.user.js";
+const REPO_URL = "https://github.com/navanilghosh440/psbattle-assistent-extention";
+const RELEASE_USERSCRIPT_URL = `${REPO_URL}/releases/latest/download/ps-battle-assistant.user.js`;
 
 const MATCHES = [
   "*://play.pokemonshowdown.com/*",
@@ -74,11 +74,21 @@ async function buildUserscript() {
   const outDir = path.join(distDir, "userscript");
   await mkdir(outDir, { recursive: true });
   const outfile = path.join(outDir, "ps-battle-assistant.user.js");
+  const userscriptVersion = process.env.USERSCRIPT_VERSION?.trim() || pkg.version;
+  const pageHookBuild = await esbuild.build({
+    entryPoints: [path.join(rootDir, "src/extension/page-hook.js")],
+    bundle: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+  });
+  const pageHookCode = pageHookBuild.outputFiles[0].text;
   const banner = [
     "// ==UserScript==",
     "// @name         PS Battle Assistant",
     `// @namespace    ${REPO_URL}`,
-    `// @version      ${pkg.version}`,
+    `// @version      ${userscriptVersion}`,
     "// @description  Predicts opponent Pokémon Showdown sets dynamically and calculates live damage matchups.",
     "// @author       navanilghosh440",
     "// @match        *://play.pokemonshowdown.com/*",
@@ -100,8 +110,8 @@ async function buildUserscript() {
     "// @run-at       document-start",
     `// @homepageURL  ${REPO_URL}`,
     `// @supportURL   ${REPO_URL}/issues`,
-    `// @downloadURL  ${RAW_USERSCRIPT_URL}`,
-    `// @updateURL    ${RAW_USERSCRIPT_URL}`,
+    `// @downloadURL  ${RELEASE_USERSCRIPT_URL}`,
+    `// @updateURL    ${RELEASE_USERSCRIPT_URL}`,
     "// ==/UserScript==",
   ].join("\n");
 
@@ -113,6 +123,7 @@ async function buildUserscript() {
     platform: "browser",
     target: ["es2022"],
     loader: { ".css": "text" },
+    define: { __PS_BA_PAGE_HOOK__: JSON.stringify(pageHookCode) },
     banner: { js: banner },
   });
 

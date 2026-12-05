@@ -22,6 +22,22 @@ function injectStyles(cssText) {
 function installPageWsHook() {
   const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
   if (pageWin.__psBattleAssistantWsHooked) return;
+
+  // Inject into the page's MAIN world first so Chrome MV3 USER_SCRIPT isolation cannot block WebSocket wrapping.
+  const hookCode = typeof __PS_BA_PAGE_HOOK__ === "string" ? __PS_BA_PAGE_HOOK__ : "";
+  const container = document.head || document.documentElement;
+  if (hookCode && container) {
+    try {
+      const script = document.createElement("script");
+      script.textContent = hookCode;
+      container.appendChild(script);
+      script.remove();
+    } catch {
+      // Fall back to unsafeWindow hook below if CSP blocks inline scripts.
+    }
+  }
+
+  if (pageWin.__psBattleAssistantWsHooked) return;
   pageWin.__psBattleAssistantWsHooked = true;
 
   const OrigWebSocket = pageWin.WebSocket;
@@ -31,7 +47,8 @@ function installPageWsHook() {
   const pendingFrames = [];
 
   window.addEventListener("message", (event) => {
-    if (event.source !== window || event.data?.source !== "ps-assistant-ready") return;
+    if (event.data?.source !== "ps-assistant-ready") return;
+    if (event.source !== window && event.origin !== window.location.origin) return;
     if (contentReady) return;
     contentReady = true;
     while (pendingFrames.length) {
