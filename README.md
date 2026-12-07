@@ -4,11 +4,11 @@ A browser extension and userscript for Pokémon Showdown that watches live battl
 
 ## What It Does
 
-- **Team Bar & Sprites:** Shows both teams' remaining HP and fainted status, using Pokémon sprites for the opponent (falling back to names if a sprite fails to load).
-- **Live Set Prediction:** Pulls Smogon and Random Battle sets from `data.pkmn.cc` for the active format and updates odds as moves, items, abilities, hazards, and Tera types are revealed (for example, ruling out Choice items after two different moves or Heavy-Duty Boots after Stealth Rock damage).
+- **Team Bar, Sprites & Status:** Shows both teams' remaining HP, fainted status, and subtle status badges (`BRN`, `PAR`, `PSN`, `TOX`, `SLP`, `FRZ`), using Pokémon sprites for the opponent (falling back to names if a sprite fails to load). Click any Pokémon on either row to inspect or preview switch-in matchups—including automatic **Intimidate** (`Defiant` / `Competitive`) switch-in drops when selecting a benched Intimidate Pokémon.
+- **Live Set Prediction & Full Abilities:** Pulls Smogon and Random Battle sets from `data.pkmn.cc` for the active format, maps cosmetic formes (`Maushold-Four`, `Dudunsparce-Three-Segment`, etc.) cleanly, and falls back to Showdown's Dex to list all possible abilities with updated probabilities as moves, items, abilities, hazards, and Tera types are revealed.
 - **Interactive Notes:** Click any opponent item, ability, Tera type, form, or move slot to pin or override your own read without losing the underlying odds.
-- **Speed & Two-Way Damage Calcs:** Shows the opponent's most likely Speed and calculates both your moves into them and their likely moves into you, with roll inspection and quick `+1` / `+2` / Tera toggles.
-- **Chats Stay Accessible:** Docks over the battle log pane and minimizes with a single click (`–`) whenever you want to read or type in chat.
+- **Auto Stat Stages & Two-Way Damage Calcs:** Shows the opponent's most likely Speed and computes two-way damage/KO odds (including **Rage Fist** hit scaling and **Rolls** inspection). Two compact `You` / `Opp` rows auto-detect `-6` to `+6` stages for `Atk`, `Def`, `SpA`, and `SpD` alongside `Tera` toggles; pick any dropdown value to test custom stages manually, click a stat label (`Atk`, `Def`, etc.) to revert that stat, or click **Auto** to reset all overrides.
+- **Unobtrusive Docking:** Shows a subtle Poké Ball active badge in the bottom-right corner outside battles, docks cleanly over the battle log during a match (while keeping Showdown tooltips on top), and collapses with `–` whenever you want to read or type in chat.
 
 ## Install (Chrome, Edge, Firefox)
 
@@ -22,7 +22,7 @@ The easiest way to run it without keeping any files on your computer is the user
 
 You can also download prebuilt `ps-battle-assistant-chrome.zip` and `ps-battle-assistant-firefox.zip` packages from the [Latest Release](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest) page if you prefer loading the extension unpacked.
 
-> Custom set server URLs and cache clearing are available in the extension popup (for unpacked installs) or in the Tampermonkey/Violentmonkey menu (**Set Custom Sets URL** / **Clear Cached Sets**).
+> **Tips:** Custom set server URLs and cache clearing are available in the extension popup (for unpacked installs) or in the Tampermonkey/Violentmonkey menu (**Set Custom Sets URL** / **Clear Cached Sets**). If you install or reload the extension while a battle tab is already open, refresh that tab once so the WebSocket hook attaches cleanly.
 
 ## Local Development & Offline Simulator
 

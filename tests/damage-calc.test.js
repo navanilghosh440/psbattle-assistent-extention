@@ -10,7 +10,7 @@ import {
   getPokemonSpriteUrl,
 } from "../src/core/damage-calc.js";
 import { applyProtocolChunk, createInitialBattleState } from "../src/core/protocol-parser.js";
-import { predictPokemonSets } from "../src/core/set-predictor.js";
+import { predictPokemonSets, reconcileNotesWithClues } from "../src/core/set-predictor.js";
 import { buildFallbackSets, FormatSetProvider, parseRandbatsJson, parseSmogonSetsJson } from "../src/core/set-provider.js";
 
 const offlineSetsRaw = JSON.parse(
@@ -57,6 +57,32 @@ test("prefix matching applies only to wildcard species and provider evicts oldes
 
   const urshifuSets = provider.getSetsForSpecies("gen9ubers", "Urshifu-*", 100);
   assert.equal(urshifuSets[0].moveSlots[0][0], "Surging Strikes");
+
+  provider.seedFormat(
+    parseRandbatsJson("gen9randombattle", {
+      Maushold: {
+        level: 76,
+        roles: {
+          "Tidy Up": {
+            moves: ["Tidy Up", "Population Bomb", "Bite", "Encore"],
+            items: ["Heavy-Duty Boots", "Wide Lens"],
+            abilities: ["Technician"],
+            teraTypes: ["Normal"],
+          },
+        },
+      },
+      Slowbro: {
+        level: 85,
+        roles: { Calm: { moves: ["Scald"], abilities: ["Regenerator"] } },
+      },
+    }),
+  );
+
+  // Cosmetic forme Maushold-Four resolves to base Maushold sets, while regional Slowbro-Galar does NOT collapse to Slowbro
+  const mausholdSets = provider.getSetsForSpecies("gen9randombattle", "Maushold-Four", 76);
+  assert.equal(mausholdSets[0].abilities[0], "Technician");
+  const galarSlowbroSets = provider.getSetsForSpecies("gen9randombattle", "Slowbro-Galar", 85);
+  assert.equal(galarSlowbroSets[0].name, "Standard (Unlisted)");
 
   provider.seedFormat({ formatId: "gen9ou", bySpecies: new Map() });
   provider.seedFormat({ formatId: "gen9uu", bySpecies: new Map() });
@@ -299,4 +325,289 @@ test("handles Mega protocol items and unlisted Champions Mega evolutions without
     },
   ]);
   assert.equal(badMegaPred.items[0]?.value, "Greninjite");
+});
+
+test("factors in Sword of Ruin and previews Intimidate Attack drop when selecting a benched Intimidate Pokémon", () => {
+  const rbIndex = parseRandbatsJson("gen9randombattle", {
+    Leafeon: {
+      level: 88,
+      roles: {
+        "Swords Dance": {
+          moves: ["Swords Dance", "Leaf Blade", "Double-Edge", "Knock Off"],
+          items: ["Life Orb"],
+          abilities: ["Chlorophyll"],
+        },
+      },
+    },
+    Dragapult: {
+      level: 77,
+      roles: {
+        "Mixed Attacker": {
+          moves: ["Dragon Darts"],
+          items: ["Life Orb"],
+          abilities: ["Clear Body"],
+        },
+      },
+    },
+    Kingambit: {
+      level: 74,
+      roles: {
+        "Swords Dance": {
+          moves: ["Kowtow Cleave"],
+          items: ["Leftovers"],
+          abilities: ["Defiant"],
+        },
+      },
+    },
+  });
+
+  const state = createInitialBattleState("battle-gen9randombattle-abilities");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] Random Battle",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Chien-Pao, L72","condition":"234/234","active":true,"stats":{"atk":215,"def":140,"spa":148,"spd":112,"spe":215},"moves":["Icicle Crash"],"baseAbility":"Sword of Ruin","item":""},{"details":"Wyrdeer, L84","condition":"331/331","active":false,"stats":{"atk":215,"def":160,"spa":215,"spd":165,"spe":150},"moves":["Psyshield Bash"],"baseAbility":"Intimidate","item":"Leftovers"}]}}',
+      "|switch|p1a: Chien-Pao|Chien-Pao, L72|234/234",
+      "|switch|p2a: Leafeon|Leafeon, L88|100/100",
+      "|-boost|p2a: Leafeon|atk|1",
+    ].join("\n"),
+  );
+
+  const leafPred = predictPokemonSets(9, state.oppTeam[0], rbIndex.bySpecies.get("leafeon") ?? []);
+  const paoWithRuin = calculateMatchups(state, state.myTeam[0], leafPred, 1);
+  const paoNoRuin = calculateMatchups(state, { ...state.myTeam[0], ability: "Pressure" }, leafPred, 1);
+  assert.ok(paoWithRuin[0].myMovesToOpp[0].maxDamage > paoNoRuin[0].myMovesToOpp[0].maxDamage * 1.25);
+
+  // Previewing benched Wyrdeer (Intimidate) drops +1 Leafeon down to 0 Atk
+  const wyrdeerPreview = calculateMatchups(state, state.myTeam[1], leafPred, 1);
+  assert.equal(wyrdeerPreview[0].intimidatePreview, "Switch-in Intimidate (-1 Atk)");
+  const wyrdeerNoIntimidate = calculateMatchups(state, state.myTeam[1], leafPred, 1, { previewSwitchIn: false });
+  assert.ok(wyrdeerPreview[0].oppMovesToMe[0].maxDamage < wyrdeerNoIntimidate[0].oppMovesToMe[0].maxDamage);
+
+  // Active Intimidate Pokémon does not double-apply -1 Atk
+  const activeWyrdeer = calculateMatchups(state, { ...state.myTeam[1], active: true }, leafPred, 1);
+  assert.equal(activeWyrdeer[0].intimidatePreview, undefined);
+  assert.equal(activeWyrdeer[0].oppMovesToMe[0].maxDamage, wyrdeerNoIntimidate[0].oppMovesToMe[0].maxDamage);
+
+  // Clear Body blocks Intimidate preview; Defiant nets +1 Atk
+  applyProtocolChunk(state, "|switch|p2a: Dragapult|Dragapult, L77|100/100");
+  const pultPred = predictPokemonSets(9, state.oppTeam[1], rbIndex.bySpecies.get("dragapult") ?? []);
+  const vsClearBody = calculateMatchups(state, state.myTeam[1], pultPred, 1);
+  assert.equal(vsClearBody[0].intimidatePreview, "Switch-in Intimidate blocked");
+
+  applyProtocolChunk(state, "|switch|p2a: Kingambit|Kingambit, L74|100/100");
+  const gambitPred = predictPokemonSets(9, state.oppTeam[2], rbIndex.bySpecies.get("kingambit") ?? []);
+  const vsDefiant = calculateMatchups(state, state.myTeam[1], gambitPred, 1);
+  const vsDefiantRaw = calculateMatchups(state, state.myTeam[1], gambitPred, 1, { previewSwitchIn: false });
+  assert.equal(vsDefiant[0].intimidatePreview, "Switch-in Intimidate → Defiant (+1 Atk)");
+  assert.ok(vsDefiant[0].oppMovesToMe[0].maxDamage > vsDefiantRaw[0].oppMovesToMe[0].maxDamage);
+});
+
+test("applies per-stat myBoosts and oppBoosts across all -6 to +6 stages", () => {
+  const index = parseSmogonSetsJson("gen9ou", offlineSetsRaw.sets.gen9ou);
+  const state = createInitialBattleState("battle-gen9ou-stages");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Dragapult, M","condition":"317/317","active":true,"stats":{"atk":248,"def":186,"spa":299,"spd":187,"spe":421},"moves":["Shadow Ball","U-turn"],"baseAbility":"Infiltrator","item":"Choice Specs"}]}}',
+      "|switch|p1a: Dragapult|Dragapult, M|317/317",
+      "|switch|p2a: Gholdengo|Gholdengo|100/100",
+    ].join("\n"),
+  );
+
+  const pred = predictPokemonSets(9, state.oppTeam[0], index.bySpecies.get("gholdengo") ?? []);
+  const neutral = calculateMatchups(state, state.myTeam[0], pred, 1);
+  const myMaxSpa = calculateMatchups(state, state.myTeam[0], pred, 1, { myBoosts: { spa: 6 } });
+  const oppMinSpd = calculateMatchups(state, state.myTeam[0], pred, 1, { oppBoosts: { spd: -6 } });
+  const myMaxDef = calculateMatchups(state, state.myTeam[0], pred, 1, { myBoosts: { spd: 6 }, oppBoosts: { spa: -2 } });
+
+  const baseSB = neutral[0].myMovesToOpp.find((m) => m.moveName === "Shadow Ball").maxDamage;
+  const plus6SB = myMaxSpa[0].myMovesToOpp.find((m) => m.moveName === "Shadow Ball").maxDamage;
+  const minus6SpdSB = oppMinSpd[0].myMovesToOpp.find((m) => m.moveName === "Shadow Ball").maxDamage;
+  assert.ok(plus6SB >= baseSB * 3.5);
+  assert.ok(minus6SpdSB >= baseSB * 3.5);
+
+  const baseIncoming = neutral[0].oppMovesToMe[0].maxDamage;
+  const tankedIncoming = myMaxDef[0].oppMovesToMe[0].maxDamage;
+  assert.ok(tankedIncoming < baseIncoming / 4);
+});
+
+test("exposes myEffectiveBoosts and oppEffectiveBoosts for auto-detection and supports manual overrides", () => {
+  const rbIndex = parseRandbatsJson("gen9randombattle", {
+    Leafeon: {
+      level: 88,
+      roles: {
+        "Swords Dance": {
+          moves: ["Swords Dance", "Leaf Blade", "Double-Edge", "Knock Off"],
+          items: ["Life Orb"],
+          abilities: ["Chlorophyll"],
+        },
+      },
+    },
+  });
+  const state = createInitialBattleState("battle-gen9rb-autostages");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] Random Battle",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Chien-Pao, L72","condition":"234/234","active":true,"stats":{"atk":224,"def":155,"spa":170,"spd":135,"spe":235},"moves":["Icicle Crash"],"baseAbility":"Sword of Ruin"},{"details":"Wyrdeer, L84","condition":"300/300","active":false,"stats":{"atk":220,"def":170,"spa":220,"spd":180,"spe":155},"moves":["Psyshield Bash"],"baseAbility":"Intimidate"}]}}',
+      "|switch|p1a: Chien-Pao|Chien-Pao, L72|234/234",
+      "|switch|p2a: Leafeon|Leafeon, L88|100/100",
+      "|-boost|p2a: Leafeon|atk|1",
+      "|-unboost|p1a: Chien-Pao|def|1",
+    ].join("\n"),
+  );
+
+  const leafPred = predictPokemonSets(9, state.oppTeam[0], rbIndex.bySpecies.get("leafeon") ?? []);
+  const activeRes = calculateMatchups(state, state.myTeam[0], leafPred, 1);
+  assert.deepEqual(activeRes[0].myEffectiveBoosts, { atk: 0, def: -1, spa: 0, spd: 0 });
+  assert.deepEqual(activeRes[0].oppEffectiveBoosts, { atk: 1, def: 0, spa: 0, spd: 0 });
+
+  // Previewing benched Intimidate Wyrdeer auto-drops opp effective Atk stage to 0
+  const switchRes = calculateMatchups(state, state.myTeam[1], leafPred, 1);
+  assert.deepEqual(switchRes[0].oppEffectiveBoosts, { atk: 0, def: 0, spa: 0, spd: 0 });
+
+  // Manual override takes precedence over both live stage and switch-in Intimidate
+  const manualRes = calculateMatchups(state, state.myTeam[1], leafPred, 1, {
+    myBoostOverrides: { def: 2 },
+    oppBoostOverrides: { atk: 3 },
+  });
+  assert.deepEqual(manualRes[0].myEffectiveBoosts, { atk: 0, def: 2, spa: 0, spd: 0 });
+  assert.deepEqual(manualRes[0].oppEffectiveBoosts, { atk: 3, def: 0, spa: 0, spd: 0 });
+});
+
+test("scales Rage Fist base power by +50 per direct hit taken (up to 6 hits) across switches", () => {
+  const index = parseSmogonSetsJson("gen9ou", {
+    Annihilape: {
+      "Bulk Up": {
+        moves: ["Rage Fist", "Drain Punch", "Bulk Up", "Taunt"],
+        item: "Leftovers",
+        ability: "Defiant",
+        evs: { hp: 240, atk: 16, spd: 252 },
+        nature: "Careful",
+      },
+    },
+    Mew: {
+      Utility: { moves: ["Psychic"], item: "Leftovers", ability: "Synchronize" },
+    },
+  });
+
+  const state = createInitialBattleState("battle-gen9ou-ragefist");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Annihilape, L100","condition":"421/421","active":true,"stats":{"atk":270,"def":196,"spa":122,"spd":216,"spe":216},"moves":["Rage Fist"],"baseAbility":"Defiant"},{"details":"Mew, L100","condition":"341/341","active":false,"stats":{"atk":212,"def":236,"spa":236,"spd":236,"spe":236},"moves":["Psychic"],"baseAbility":"Synchronize"}]}}',
+      "|switch|p1a: Annihilape|Annihilape|421/421",
+      "|switch|p2a: Annihilape|Annihilape|100/100",
+    ].join("\n"),
+  );
+
+  const oppPred = predictPokemonSets(9, state.oppTeam[0], index.bySpecies.get("annihilape"));
+  const base0 = calculateMatchups(state, state.myTeam[0], oppPred, 1)[0];
+  const dmg0 = base0.myMovesToOpp[0].maxDamage;
+  const oppDmg0 = base0.oppMovesToMe[0].maxDamage;
+
+  // Player hits opp once (indirect Stealth Rock / Rocky Helmet / Burn ignored), opp hits player across 2 multi-hit blows and persists after switch
+  applyProtocolChunk(
+    state,
+    [
+      "|move|p1a: Annihilape|Rage Fist|p2a: Annihilape",
+      "|-damage|p2a: Annihilape|60/100",
+      "|-damage|p1a: Annihilape|350/421|[from] item: Rocky Helmet|[of] p2a: Annihilape",
+      "|-damage|p2a: Annihilape|54/100|[from] brn",
+      "|move|p2a: Annihilape|Rage Fist|p1a: Annihilape",
+      "|-damage|p1a: Annihilape|290/421",
+      "|-damage|p1a: Annihilape|230/421",
+      "|switch|p1a: Mew|Mew|341/341",
+      "|switch|p1a: Annihilape|Annihilape|230/421",
+    ].join("\n"),
+  );
+
+  assert.equal(state.myTeam[0].timesAttacked, 2);
+  assert.equal(state.oppTeam[0].timesAttacked, 1);
+
+  const scaled = calculateMatchups(state, state.myTeam[0], oppPred, 1)[0];
+  const dmg2 = scaled.myMovesToOpp[0].maxDamage;
+  const oppDmg1 = scaled.oppMovesToMe[0].maxDamage;
+  assert.ok(dmg2 >= dmg0 * 2.8 && dmg2 <= dmg0 * 3.2);
+  assert.ok(oppDmg1 >= oppDmg0 * 1.8 && oppDmg1 <= oppDmg0 * 2.2);
+});
+
+test("notes.evs and notes.nature override opponent speed and damage calculations", () => {
+  const index = parseSmogonSetsJson("gen9ou", offlineSetsRaw.sets.gen9ou);
+  const state = createInitialBattleState("battle-gen9ou-ev-notes");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Dragapult, M","condition":"317/317","active":true,"stats":{"atk":248,"def":186,"spa":299,"spd":187,"spe":421},"moves":["Shadow Ball"],"baseAbility":"Infiltrator","item":"Choice Specs"}]}}',
+      "|switch|p1a: Dragapult|Dragapult, M|317/317",
+      "|switch|p2a: Gholdengo|Gholdengo|100/100",
+    ].join("\n"),
+  );
+
+  const opp = state.oppTeam[0];
+  const sets = index.bySpecies.get("gholdengo") ?? [];
+  const rawNotes = { evs: { hp: 252, atk: 0, def: 0, spa: 0, spd: 252, spe: 4 }, nature: "Calm", pinnedMoves: [] };
+  const { notes: reconciled } = reconcileNotesWithClues(opp, rawNotes);
+  assert.deepEqual(reconciled.evs, rawNotes.evs);
+  assert.equal(reconciled.nature, "Calm");
+
+  const pred = predictPokemonSets(9, opp, sets, reconciled);
+  const baseSpe = estimateOpponentSpeed(state, pred, { notes: { item: "Leftovers" } });
+  const bulkySpe = estimateOpponentSpeed(state, pred, {
+    notes: { item: "Leftovers", evs: reconciled.evs, nature: reconciled.nature },
+  });
+  assert.ok(bulkySpe < baseSpe, `Expected 4 Spe Calm (${bulkySpe}) < default (${baseSpe})`);
+
+  const baseCalc = calculateMatchups(state, state.myTeam[0], pred, 1, { notes: { item: "Leftovers" } })[0];
+  const bulkyCalc = calculateMatchups(state, state.myTeam[0], pred, 1, {
+    notes: { item: "Leftovers", evs: reconciled.evs, nature: reconciled.nature },
+  })[0];
+  assert.ok(
+    bulkyCalc.myMovesToOpp[0].maxPercent < baseCalc.myMovesToOpp[0].maxPercent,
+    "Expected 252 HP / 252 SpD Calm to reduce Shadow Ball %",
+  );
+});
+
+test("preserves exact player stats across @smogon/calc clone() and syncs Magic Room + mid-turn -enditem", () => {
+  const landoSet = [
+    {
+      id: "lando::helmet",
+      name: "Rocky Helmet",
+      priorWeight: 1,
+      level: 100,
+      items: ["Rocky Helmet"],
+      abilities: ["Intimidate"],
+      teraTypes: ["Water"],
+      nature: "Impish",
+      evs: { hp: 252, atk: 0, def: 164, spa: 0, spd: 0, spe: 92 },
+      ivs: {},
+      moveSlots: [["Earthquake"]],
+    },
+  ];
+  const state = createInitialBattleState("battle-gen9ou-exact-stats");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      // 372 Atk = 252+ Adamant Blaziken (0 Atk Serious is 276)
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Blaziken, M","condition":"301/301","active":true,"stats":{"atk":372,"def":176,"spa":230,"spd":176,"spe":259},"moves":["Flare Blitz"],"baseAbility":"Speed Boost","item":"Life Orb"}]}}',
+      "|switch|p1a: Blaziken|Blaziken, M|301/301",
+      "|switch|p2a: Landorus|Landorus-Therian, M|100/100",
+    ].join("\n"),
+  );
+
+  const pred = predictPokemonSets(9, state.oppTeam[0], landoSet);
+  const calc = calculateMatchups(state, state.myTeam[0], pred, 1, { myBoostOverrides: { atk: 1 } })[0];
+  const fb = calc.myMovesToOpp[0];
+  // With exact 372 Atk +1 Life Orb Flare Blitz -> ~84-99%, NOT ~62-73% (which 0 Atk 276 would deal)
+  assert.ok(fb.minPercent >= 80, `Expected >= 80% with 372 Atk, got ${fb.minPercent}%`);
+
+  // Mid-turn -enditem on player clears Life Orb cleanly; Magic Room suppresses Rocky Helmet/items too
+  applyProtocolChunk(state, "|-enditem|p1a: Blaziken|Life Orb");
+  const afterDrop = calculateMatchups(state, state.myTeam[0], pred, 1, { myBoostOverrides: { atk: 1 } })[0];
+  assert.ok(afterDrop.myMovesToOpp[0].minPercent < fb.minPercent - 15);
 });

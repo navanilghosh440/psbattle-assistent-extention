@@ -220,6 +220,9 @@ function buildField(state, attackerIsMe) {
     gameType: state.field.gameType,
     weather: state.field.weather,
     terrain: state.field.terrain,
+    isGravity: Boolean(state.field.gravity),
+    isMagicRoom: Boolean(state.field.magicRoom),
+    isWonderRoom: Boolean(state.field.wonderRoom),
     attackerSide: attackerIsMe ? mySide : oppSide,
     defenderSide: attackerIsMe ? oppSide : mySide,
   });
@@ -241,18 +244,20 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
     const useTera = mon.terastallized || opts.myTera;
     const resolvedAbility = resolveAbility(gen, mon.ability);
     const resolvedItem = resolveItem(gen, mon.item);
+    const myMods = opts.myBoosts ?? {};
+    const boosts = { ...mon.boosts, ...mergeStageOffsets(mon.boosts, myMods) };
     const p = new Pokemon(gen, resolved.spec.name, {
       level: levelMatch ? Number(levelMatch[1]) : 100,
       item: resolvedItem,
       ability: resolvedAbility,
       teraType: useTera ? mon.teraType : undefined,
       status: mon.status || undefined,
-      boosts: mon.boosts,
+      boosts,
     });
     if (isFormOverride || (mon.statsNeedRefresh && !resolved.isBaseFallback)) {
       p.originalCurHP = Math.max(1, Math.round(((mon.hpPercent ?? 100) / 100) * p.maxHP()));
     } else {
-      // Overwrite calculated stats with exact values sent by Showdown |request|.
+      // Overwrite calculated stats with exact values sent by Showdown |request|, preserving across .clone().
       if (mon.maxHp > 0) {
         p.rawStats.hp = p.stats.hp = mon.maxHp;
         p.originalCurHP = Math.max(1, Math.min(mon.maxHp, mon.curHp));
@@ -260,8 +265,18 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
       for (const s of ["atk", "def", "spa", "spd", "spe"]) {
         if (mon.stats[s] > 0) p.rawStats[s] = p.stats[s] = mon.stats[s];
       }
+      const origClone = p.clone;
+      p.clone = function cloneWithExactStats() {
+        const cloned = origClone.call(this);
+        cloned.rawStats = { ...this.rawStats };
+        cloned.stats = { ...this.stats };
+        cloned.originalCurHP = this.originalCurHP;
+        cloned.clone = p.clone;
+        return cloned;
+      };
     }
     applyParadoxBoost(p, fieldState, resolvedAbility, resolvedItem, mon.boostedStat);
+    p.timesAttacked = mon.timesAttacked ?? 0;
     return {
       pokemon: p,
       requestedSpecies: clean,
@@ -292,11 +307,16 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
     const effectiveAbility = opp.ability ?? notes.ability ?? fallbackPredAbility;
     const predictedTera = (opp.terastallized ? opp.teraType : undefined) ?? notes.teraType ?? opp.teraType ?? pred.set.teraTypes[0];
     const teraType = opp.terastallized ? opp.teraType : (opts.oppTera ? predictedTera : undefined);
+    const oppMods = opts.oppBoosts ?? {};
     const boostAdd = opts.oppBoost ?? 0;
     const boosts = {
       ...opp.boosts,
-      atk: Math.max(-6, Math.min(6, (opp.boosts.atk ?? 0) + boostAdd)),
-      spa: Math.max(-6, Math.min(6, (opp.boosts.spa ?? 0) + boostAdd)),
+      ...mergeStageOffsets(opp.boosts, {
+        atk: oppMods.atk ?? boostAdd,
+        def: oppMods.def ?? 0,
+        spa: oppMods.spa ?? boostAdd,
+        spd: oppMods.spd ?? 0,
+      }),
     };
     const resolvedAbility = resolveAbility(gen, effectiveAbility);
     const resolvedItem = resolveItem(gen, effectiveItem);
@@ -305,14 +325,15 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
       item: resolvedItem,
       ability: resolvedAbility,
       teraType,
-      nature: pred.set.nature || "Hardy",
-      evs: pred.set.evs,
+      nature: notes.nature ?? pred.set.nature ?? "Hardy",
+      evs: notes.evs ?? pred.set.evs,
       ivs: pred.set.ivs,
       boosts,
       status: opp.status || undefined,
     });
     p.originalCurHP = Math.max(1, Math.round((opp.hpPercent / 100) * p.maxHP()));
     applyParadoxBoost(p, opts.fieldState, resolvedAbility, resolvedItem, opp.boostedStat);
+    p.timesAttacked = opp.timesAttacked ?? 0;
     return {
       pokemon: p,
       requestedSpecies: clean,
@@ -331,7 +352,11 @@ function extractRolls(damage) {
 
 function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability) {
   try {
-    const move = new Move(gen, moveName);
+    const rageHits = Math.max(0, Math.min(6, attacker.timesAttacked ?? 0));
+    const move =
+      toID(moveName) === "ragefist" && rageHits > 0
+        ? new Move(gen, moveName, { overrides: { basePower: 50 + rageHits * 50 } })
+        : new Move(gen, moveName);
     if (!move.bp && move.category === "Status") {
       return {
         moveName: move.name || moveName,
@@ -386,14 +411,7 @@ function collectCandidateMovesForSet(pred, prediction, pinnedMoves = []) {
   const seen = new Set();
   const out = [];
 
-  for (const m of prediction.pokemon.moves) {
-    const id = toID(m);
-    if (!seen.has(id)) {
-      seen.add(id);
-      out.push({ name: m, prob: 1 });
-    }
-  }
-  for (const m of pinnedMoves) {
+  for (const m of [...prediction.pokemon.moves, ...pinnedMoves]) {
     const id = toID(m);
     if (!seen.has(id)) {
       seen.add(id);
@@ -406,6 +424,15 @@ function collectCandidateMovesForSet(pred, prediction, pinnedMoves = []) {
       if (!seen.has(id)) {
         seen.add(id);
         out.push({ name: m, prob: probById.get(id) ?? pred.probability });
+      }
+    }
+  }
+  if (prediction.hasUsageStats) {
+    for (const m of prediction.moves) {
+      const id = toID(m.value);
+      if (!seen.has(id) && m.probability >= 0.05) {
+        seen.add(id);
+        out.push({ name: m.value, prob: m.probability });
       }
     }
   }
@@ -431,11 +458,61 @@ export function estimateOpponentSpeed(state, prediction, opts = {}) {
   return computeEffectiveSpeed(state.gen, built.pokemon, state.sides[state.oppSide ?? "p2"]);
 }
 
+const INTIMIDATE_STATIC_IMMUNE = new Set(["clearbody", "whitesmoke", "fullmetalbody", "hypercutter"]);
+const INTIMIDATE_GEN8_IMMUNE = new Set(["innerfocus", "oblivious", "owntempo", "scrappy"]);
+const BATTLE_STAT_KEYS = ["atk", "def", "spa", "spd"];
+const clampStage = (v) => Math.max(-6, Math.min(6, v));
+
+function mergeStageOffsets(base = {}, offsets = {}) {
+  const out = {};
+  for (const stat of BATTLE_STAT_KEYS) out[stat] = clampStage((base?.[stat] ?? 0) + (offsets[stat] ?? 0));
+  return out;
+}
+
+function applyStageOverrides(calcMon, overrides) {
+  if (!overrides) return;
+  for (const stat of BATTLE_STAT_KEYS) {
+    if (overrides[stat] !== undefined) calcMon.boosts[stat] = clampStage(overrides[stat]);
+  }
+}
+
+function applySwitchInIntimidatePreview(genNum, myCalcMon, oppCalcMon) {
+  if (toID(myCalcMon?.ability) !== "intimidate") return undefined;
+  const oppAb = toID(oppCalcMon?.ability);
+  const oppItem = toID(oppCalcMon?.item);
+  if (oppItem === "clearamulet" || INTIMIDATE_STATIC_IMMUNE.has(oppAb) || (genNum >= 8 && INTIMIDATE_GEN8_IMMUNE.has(oppAb))) {
+    return "Switch-in Intimidate blocked";
+  }
+  if (oppAb === "mirrorarmor") {
+    if (toID(myCalcMon.item) !== "clearamulet") {
+      myCalcMon.boosts.atk = clampStage((myCalcMon.boosts.atk ?? 0) - 1);
+    }
+    return "Switch-in Intimidate → Mirror Armor (-1 Atk to you)";
+  }
+  if ((oppAb === "guarddog" && genNum >= 9) || oppAb === "contrary") {
+    oppCalcMon.boosts.atk = clampStage((oppCalcMon.boosts.atk ?? 0) + 1);
+    return "Switch-in Intimidate → +1 Atk";
+  }
+  if (oppAb === "defiant") {
+    oppCalcMon.boosts.atk = clampStage((oppCalcMon.boosts.atk ?? 0) + 1);
+    return "Switch-in Intimidate → Defiant (+1 Atk)";
+  }
+  if (oppAb === "competitive") {
+    oppCalcMon.boosts.atk = clampStage((oppCalcMon.boosts.atk ?? 0) - 1);
+    oppCalcMon.boosts.spa = clampStage((oppCalcMon.boosts.spa ?? 0) + 2);
+    return "Switch-in Intimidate → Competitive (-1 Atk, +2 SpA)";
+  }
+  oppCalcMon.boosts.atk = clampStage((oppCalcMon.boosts.atk ?? 0) - 1);
+  return "Switch-in Intimidate (-1 Atk)";
+}
+
 export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opts = {}) {
   const gen = Generations.get(state.gen);
-  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies }, state.field);
+  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies, myBoosts: opts.myBoosts }, state.field);
   if (!myBuilt) return [];
   const myCalcMon = myBuilt.pokemon;
+  applyStageOverrides(myCalcMon, opts.myBoostOverrides);
+  const baseMyAtkBoost = myCalcMon.boosts.atk ?? 0;
 
   const mySideCond = state.sides[state.mySide ?? "p1"];
   const oppSideCond = state.sides[state.oppSide ?? "p2"];
@@ -449,11 +526,19 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
   const oppSpeSamples = [];
 
   for (const pred of prediction.sets.slice(0, topSetCount)) {
+    myCalcMon.boosts.atk = baseMyAtkBoost;
     const fallbackItem = prediction.items[0]?.value;
     const fallbackAbility = prediction.abilities[0]?.value;
     const oppBuilt = buildOpponentPokemon(gen, prediction.pokemon, pred, { ...opts, notes, fallbackItem, fallbackAbility, fieldState: state.field });
     if (!oppBuilt) continue;
     const oppCalcMon = oppBuilt.pokemon;
+
+    const intimidatePreview =
+      !myMon.active && opts.previewSwitchIn !== false
+        ? applySwitchInIntimidatePreview(state.gen, myCalcMon, oppCalcMon)
+        : undefined;
+
+    applyStageOverrides(oppCalcMon, opts.oppBoostOverrides);
 
     const oppSpe = computeEffectiveSpeed(state.gen, oppCalcMon, oppSideCond);
     oppSpeSamples.push(oppSpe);
@@ -488,6 +573,9 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
       species: oppBuilt.fallbackBase ? oppBuilt.requestedSpecies : oppCalcMon.name,
       oppCalcFallback: oppBuilt.fallbackBase ? { requested: oppBuilt.requestedSpecies, base: oppBuilt.fallbackBase } : undefined,
       myCalcFallback: myBuilt.fallbackBase ? { requested: myBuilt.requestedSpecies, base: myBuilt.fallbackBase } : undefined,
+      intimidatePreview,
+      myEffectiveBoosts: mergeStageOffsets(myCalcMon.boosts),
+      oppEffectiveBoosts: mergeStageOffsets(oppCalcMon.boosts),
       item: resolvedItem,
       ability:
         prediction.pokemon.ability ??

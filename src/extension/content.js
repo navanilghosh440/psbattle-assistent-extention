@@ -1,4 +1,4 @@
-import { toID } from "@smogon/calc";
+import { Generations, NATURES, toID } from "@smogon/calc";
 import { calculateMatchups, estimateOpponentSpeed, getAvailableForms, getPokemonSpriteUrl } from "../core/damage-calc.js";
 import { applyProtocolChunk, createInitialBattleState } from "../core/protocol-parser.js";
 import { predictPokemonSets } from "../core/set-predictor.js";
@@ -21,6 +21,15 @@ const escapeHtml = (s) =>
     .replace(/'/g, "&#39;");
 
 const pct = (p) => `${Math.round(p * 100)}%`;
+const clampEvToRange = (value, min, max) => {
+  const parsed = Number(value);
+  const parsedMin = Number(min);
+  const parsedMax = Number(max);
+  const lower = Math.max(0, Math.ceil((Number.isFinite(parsedMin) ? parsedMin : 0) / 4) * 4);
+  const upper = Math.min(252, Math.floor((Number.isFinite(parsedMax) ? parsedMax : 252) / 4) * 4);
+  const safeValue = Number.isFinite(parsed) ? Math.round(parsed / 4) * 4 : lower;
+  return Math.max(lower, Math.min(upper, safeValue));
+};
 
 // Inject WebSocket hook fallback for browsers without manifest world: "MAIN".
 const hookUrl = extApi.runtime.getURL("page-hook.js");
@@ -64,6 +73,15 @@ const roomNotes = new Map(); // Map<roomId, Map<oppKey, NoteState>>
 const myFormOverrides = new Map(); // Map<roomId, Map<speciesId, string>>
 const failedSprites = new Set();
 
+const emptyStatOverrides = () => ({ atk: undefined, def: undefined, spa: undefined, spd: undefined });
+const STAT_MOD_KEYS = [
+  { key: "atk", label: "Atk" },
+  { key: "def", label: "Def" },
+  { key: "spa", label: "SpA" },
+  { key: "spd", label: "SpD" },
+];
+const STAGE_VALUES = [6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -6];
+
 let activeRoomId = null;
 let selectedOppKey = null;
 let lastActiveOppKey = null;
@@ -71,7 +89,16 @@ let selectedMyIdx = null;
 let lastActiveMySpecies = null;
 let oppTeraOverride = false;
 let myTeraOverride = false;
-let oppBoostOverride = 0;
+let myStatOverrides = emptyStatOverrides();
+let oppStatOverrides = emptyStatOverrides();
+const resetMyPreview = () => {
+  myStatOverrides = emptyStatOverrides();
+  myTeraOverride = false;
+};
+const resetOppPreview = () => {
+  oppStatOverrides = emptyStatOverrides();
+  oppTeraOverride = false;
+};
 let showRolls = false;
 let collapsed = false;
 let openPicker = null; // { type: 'item'|'ability'|'tera'|'opp-form'|'my-form'|'move', slotIdx?: number }
@@ -80,6 +107,29 @@ let panelPos = null; // { left, top } once dragged
 let panelEl = null;
 let roomObserver = null;
 let observedRoomEl = null;
+let renderScheduled = false;
+
+function scheduleRender() {
+  if (typeof requestAnimationFrame !== "function") {
+    render();
+    return;
+  }
+  if (renderScheduled) return;
+  renderScheduled = true;
+  requestAnimationFrame(() => {
+    renderScheduled = false;
+    render();
+  });
+}
+
+let bodyObserver = null;
+function ensureBodyObserver() {
+  if (bodyObserver || typeof MutationObserver !== "function" || !document.body) return;
+  bodyObserver = new MutationObserver(() => {
+    if (panelEl) scheduleRender();
+  });
+  bodyObserver.observe(document.body, { childList: true });
+}
 
 function isElementVisible(el) {
   if (!el) return false;
@@ -116,21 +166,41 @@ function observeVisibleRoom(roomEl) {
   observedRoomEl = roomEl ?? null;
   if (!roomEl) return;
   roomObserver = new MutationObserver(() => {
-    if (panelEl) syncPanelLayout(panelEl);
+    if (panelEl) scheduleRender();
   });
   roomObserver.observe(roomEl, { attributes: true, attributeFilter: ["style", "class"] });
 }
 
+const EMPTY_RECT = { left: "", top: "", right: "", bottom: "", width: "", height: "" };
+
+function applyRectStyles(root, rect) {
+  for (const [k, v] of Object.entries(rect)) {
+    if (root.style[k] !== v) root.style[k] = v;
+  }
+}
+
+function deleteRoomState(roomId) {
+  battles.delete(roomId);
+  roomNotes.delete(roomId);
+  myFormOverrides.delete(roomId);
+}
+
+function getOrCreateMap(store, key) {
+  let map = store.get(key);
+  if (!map) {
+    map = new Map();
+    store.set(key, map);
+  }
+  return map;
+}
+
 function syncPanelLayout(root) {
-  if (!root) return false;
+  if (!root) return { canCoverChat: false, standby: true };
+  ensureBodyObserver();
   const ctx = findShowdownBattleContext();
   if (ctx.hasBattleRooms && typeof document.getElementById === "function") {
     for (const roomId of Array.from(battles.keys())) {
-      if (!document.getElementById(`room-${roomId}`)) {
-        battles.delete(roomId);
-        roomNotes.delete(roomId);
-        myFormOverrides.delete(roomId);
-      }
+      if (!document.getElementById(`room-${roomId}`)) deleteRoomState(roomId);
     }
     if (activeRoomId && !battles.has(activeRoomId)) {
       activeRoomId = battles.keys().next().value ?? null;
@@ -148,63 +218,39 @@ function syncPanelLayout(root) {
     observeVisibleRoom(ctx.visibleRoomEl);
   }
 
-  if (ctx.hasBattleRooms && !ctx.visibleRoomEl) {
-    root.classList.add("is-hidden");
-    return Boolean(ctx.logEl);
+  const isLocalHost = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  const inBattle = Boolean(ctx.visibleRoomEl) || (isLocalHost && battles.size > 0);
+  if (!inBattle) {
+    root.classList.remove("is-docked", "is-collapsed");
+    root.classList.add("is-standby");
+    applyRectStyles(root, EMPTY_RECT);
+    return { canCoverChat: false, standby: true };
   }
-  root.classList.remove("is-hidden");
+  root.classList.remove("is-standby");
+  root.classList.toggle("is-collapsed", collapsed);
 
   const logRect = ctx.logEl?.getBoundingClientRect?.();
   const roomRect = ctx.visibleRoomEl?.getBoundingClientRect?.();
   const canCoverChat = Boolean(logRect && roomRect && logRect.width >= 260 && roomRect.height >= 200);
 
   if (canCoverChat && !collapsed) {
-    const left = Math.round(logRect.left);
-    const top = Math.round(Math.min(roomRect.top, logRect.top));
-    const right = Math.round(Math.max(roomRect.right, logRect.right));
-    const bottom = Math.round(Math.max(roomRect.bottom, logRect.bottom));
     root.classList.add("is-docked");
-    root.style.left = `${left}px`;
-    root.style.top = `${top}px`;
-    root.style.width = `${Math.max(300, right - left)}px`;
-    root.style.height = `${Math.max(240, bottom - top)}px`;
-    root.style.right = "auto";
-    root.style.bottom = "auto";
+    applyRectStyles(root, {
+      left: `${Math.round(logRect.left)}px`,
+      top: `${Math.round(Math.min(roomRect.top, logRect.top))}px`,
+      width: `${Math.max(300, Math.round(Math.max(roomRect.right, logRect.right) - Math.round(logRect.left)))}px`,
+      height: `${Math.max(240, Math.round(Math.max(roomRect.bottom, logRect.bottom) - Math.round(Math.min(roomRect.top, logRect.top))))}px`,
+      right: "auto",
+      bottom: "auto",
+    });
   } else {
     root.classList.remove("is-docked");
-    root.style.width = collapsed ? "270px" : "";
-    root.style.height = "";
-    if (panelPos && !collapsed && !canCoverChat) {
-      root.style.left = `${panelPos.left}px`;
-      root.style.top = `${panelPos.top}px`;
-      root.style.right = "auto";
-      root.style.bottom = "auto";
-    } else {
-      root.style.left = "";
-      root.style.top = "";
-      root.style.right = "";
-      root.style.bottom = "";
-    }
+    const posRect = panelPos && !collapsed && !canCoverChat
+      ? { left: `${panelPos.left}px`, top: `${panelPos.top}px`, right: "auto", bottom: "auto", width: "", height: "" }
+      : EMPTY_RECT;
+    applyRectStyles(root, posRect);
   }
-  return canCoverChat;
-}
-
-function getRoomNotesMap(roomId) {
-  let map = roomNotes.get(roomId);
-  if (!map) {
-    map = new Map();
-    roomNotes.set(roomId, map);
-  }
-  return map;
-}
-
-function getMyFormMap(roomId) {
-  let map = myFormOverrides.get(roomId);
-  if (!map) {
-    map = new Map();
-    myFormOverrides.set(roomId, map);
-  }
-  return map;
+  return { canCoverChat, standby: false };
 }
 
 function hasAnyRoomNotes(roomId) {
@@ -214,7 +260,7 @@ function hasAnyRoomNotes(roomId) {
   const notes = roomNotes.get(roomId);
   if (!notes) return false;
   for (const n of notes.values()) {
-    if (n.item !== undefined || n.ability || n.teraType || n.species || n.pinnedMoves?.length) return true;
+    if (n.item !== undefined || n.ability || n.teraType || n.species || n.evs || n.nature || n.pinnedMoves?.length) return true;
   }
   return false;
 }
@@ -255,64 +301,110 @@ function enableHeaderDrag(panel) {
   });
 }
 
+const NOTE_FIELD_ACTIONS = {
+  "set-note-item": "item",
+  "set-note-ability": "ability",
+  "set-note-tera": "teraType",
+  "set-note-opp-form": "species",
+};
+
 function handlePickerAction(action, el) {
-  if (!activeRoomId) return;
-  const state = battles.get(activeRoomId);
-  if (!state) return;
+  if (!activeRoomId || !battles.has(activeRoomId)) return;
 
   if (action === "open-picker") {
     const type = el.dataset.picker;
     const slotIdx = el.dataset.slot !== undefined ? Number(el.dataset.slot) : undefined;
-    const same = openPicker?.type === type && openPicker?.slotIdx === slotIdx;
-    openPicker = same ? null : { type, slotIdx };
+    openPicker = openPicker?.type === type && openPicker?.slotIdx === slotIdx ? null : { type, slotIdx };
     return;
   }
 
-  const notesMap = getRoomNotesMap(activeRoomId);
+  const notesMap = getOrCreateMap(roomNotes, activeRoomId);
   const oppKey = el.dataset.oppKey || selectedOppKey;
-  const cur = oppKey ? (notesMap.get(oppKey) ?? { pinnedMoves: [] }) : { pinnedMoves: [] };
+  const val = el.dataset.val;
+  const noteField = NOTE_FIELD_ACTIONS[action];
 
-  if (action === "set-note-item" && oppKey) {
-    const val = el.dataset.val;
-    if (val === "__auto__") delete cur.item;
-    else cur.item = val;
+  if (noteField && oppKey) {
+    const cur = notesMap.get(oppKey) ?? { pinnedMoves: [] };
+    if (val === "__auto__") delete cur[noteField];
+    else cur[noteField] = val;
     notesMap.set(oppKey, cur);
     openPicker = null;
-  } else if (action === "set-note-ability" && oppKey) {
-    const val = el.dataset.val;
-    if (val === "__auto__") delete cur.ability;
-    else cur.ability = val;
-    notesMap.set(oppKey, cur);
-    openPicker = null;
-  } else if (action === "set-note-tera" && oppKey) {
-    const val = el.dataset.val;
-    if (val === "__auto__") delete cur.teraType;
-    else cur.teraType = val;
-    notesMap.set(oppKey, cur);
-    openPicker = null;
-  } else if (action === "set-note-opp-form" && oppKey) {
-    const val = el.dataset.val;
-    if (val === "__auto__") delete cur.species;
-    else cur.species = val;
-    notesMap.set(oppKey, cur);
-    openPicker = null;
-  } else if (action === "set-note-move" && oppKey) {
-    const val = el.dataset.val;
-    const pinIdx = Number(el.dataset.pinIdx);
-    const pins = [...(cur.pinnedMoves ?? [])];
+  } else if (action === "set-note-evs" && oppKey) {
+    const cur = notesMap.get(oppKey) ?? { pinnedMoves: [] };
     if (val === "__auto__") {
-      if (pinIdx >= 0 && pinIdx < pins.length) pins.splice(pinIdx, 1);
-    } else if (pinIdx >= 0 && pinIdx < pins.length) {
-      pins[pinIdx] = val;
+      delete cur.evs;
+      delete cur.nature;
     } else {
-      pins.push(val);
+      try {
+        const parsed = JSON.parse(val);
+        if (parsed.evs) {
+          const inputs = new Map(
+            [...(panelEl?.querySelectorAll?.(".ps-ba-ev-input[data-stat]") ?? [])].map((input) => [
+              input.dataset.stat,
+              input,
+            ]),
+          );
+          cur.evs = Object.fromEntries(
+            Object.entries(parsed.evs)
+              .filter(([stat]) => inputs.has(stat))
+              .map(([stat, value]) => {
+                const input = inputs.get(stat);
+                return [stat, clampEvToRange(value, input.min, input.max)];
+              }),
+          );
+        }
+        if (parsed.nature) cur.nature = parsed.nature;
+      } catch {
+        // Ignore malformed preset payload
+      }
     }
-    cur.pinnedMoves = pins;
     notesMap.set(oppKey, cur);
     openPicker = null;
+  } else if (action === "set-note-evs-custom" && oppKey) {
+    const cur = notesMap.get(oppKey) ?? { pinnedMoves: [] };
+    const evs = {};
+    for (const input of panelEl?.querySelectorAll?.(".ps-ba-ev-input[data-stat]") ?? []) {
+      evs[input.dataset.stat] = clampEvToRange(input.value, input.min, input.max);
+    }
+    const natureSel = panelEl?.querySelector?.(".ps-ba-nature-select");
+    cur.evs = evs;
+    if (natureSel?.value) cur.nature = natureSel.value;
+    notesMap.set(oppKey, cur);
+    openPicker = null;
+  } else if (action === "add-note-move" && oppKey) {
+    const input = panelEl?.querySelector?.(".ps-ba-move-input");
+    const raw = input?.value?.trim() ?? "";
+    if (!raw) return;
+    const state = battles.get(activeRoomId);
+    const moveObj = Generations.get(state?.gen || 9).moves.get(toID(raw));
+    if (!moveObj || moveObj.name === "(No Move)") {
+      lastClearedNotice = `Unknown move: ${raw}`;
+      return;
+    }
+    const oppMon = state?.oppTeam?.find((m) => m.key === oppKey);
+    if (oppMon && oppMon.moves.length >= 4) {
+      lastClearedNotice = `All 4 moves already confirmed for ${oppMon.species}`;
+      return;
+    }
+    const cur = notesMap.get(oppKey) ?? { pinnedMoves: [] };
+    const moveId = toID(moveObj.name);
+    const alreadyKnown =
+      oppMon?.moves?.some((m) => toID(m) === moveId) ||
+      (cur.pinnedMoves ?? []).some((m) => toID(m) === moveId);
+    if (!alreadyKnown) {
+      cur.pinnedMoves = [...(cur.pinnedMoves ?? []), moveObj.name];
+      notesMap.set(oppKey, cur);
+    }
+    lastClearedNotice = "";
+    openPicker = null;
+  } else if (action === "remove-note-move" && oppKey && el.dataset.move) {
+    const cur = notesMap.get(oppKey) ?? { pinnedMoves: [] };
+    const rmId = toID(el.dataset.move);
+    cur.pinnedMoves = (cur.pinnedMoves ?? []).filter((m) => toID(m) !== rmId);
+    notesMap.set(oppKey, cur);
+    lastClearedNotice = "";
   } else if (action === "set-my-form" && el.dataset.myKey) {
-    const myMap = getMyFormMap(activeRoomId);
-    const val = el.dataset.val;
+    const myMap = getOrCreateMap(myFormOverrides, activeRoomId);
     if (val === "__auto__") myMap.delete(el.dataset.myKey);
     else myMap.set(el.dataset.myKey, val);
     openPicker = null;
@@ -334,6 +426,10 @@ function ensurePanel() {
   }
 
   panelEl.addEventListener("click", (ev) => {
+    if (ev.target?.tagName === "SELECT" || ev.target?.tagName === "INPUT" || ev.target?.closest?.(".ps-ba-stat-select")) {
+      ev.stopPropagation();
+      return;
+    }
     const el = ev.target?.closest?.("[data-action]");
     if (!el) {
       if (openPicker && !ev.target?.closest?.(".ps-ba-picker-wrap")) {
@@ -344,6 +440,7 @@ function ensurePanel() {
     }
 
     const action = el.dataset.action;
+    if (action === "set-stat-mod") return;
     ev.stopPropagation();
     if (action === "toggle-collapse") {
       collapsed = !collapsed;
@@ -354,27 +451,56 @@ function ensurePanel() {
       lastClearedNotice = "";
       openPicker = null;
     } else if (action === "select-opp" && el.dataset.key) {
+      if (el.dataset.key !== selectedOppKey) resetOppPreview();
       selectedOppKey = el.dataset.key;
       openPicker = null;
       lastClearedNotice = "";
     } else if (action === "select-my" && el.dataset.idx !== undefined) {
+      if (Number(el.dataset.idx) !== selectedMyIdx) resetMyPreview();
       selectedMyIdx = Number(el.dataset.idx);
       openPicker = null;
     } else if (action === "select-room" && el.dataset.room) {
       activeRoomId = el.dataset.room;
       selectedOppKey = null;
       selectedMyIdx = null;
+      resetMyPreview();
+      resetOppPreview();
       openPicker = null;
       lastClearedNotice = "";
     } else if (action === "toggle-opp-tera") oppTeraOverride = !oppTeraOverride;
     else if (action === "toggle-my-tera") myTeraOverride = !myTeraOverride;
-    else if (action === "toggle-opp-boost" && el.dataset.val !== undefined) {
-      const val = Number(el.dataset.val);
-      oppBoostOverride = oppBoostOverride === val ? 0 : val;
+    else if (action === "reset-stat" && el.dataset.side && el.dataset.stat) {
+      if (el.dataset.side === "my" && el.dataset.stat in myStatOverrides) myStatOverrides[el.dataset.stat] = undefined;
+      else if (el.dataset.side === "opp" && el.dataset.stat in oppStatOverrides) oppStatOverrides[el.dataset.stat] = undefined;
+    } else if (action === "reset-stats") {
+      myStatOverrides = emptyStatOverrides();
+      oppStatOverrides = emptyStatOverrides();
     } else if (action === "toggle-rolls") showRolls = !showRolls;
     else handlePickerAction(action, el);
 
     render();
+  });
+
+  panelEl.addEventListener("change", (ev) => {
+    const sel = ev.target?.closest?.('[data-action="set-stat-mod"]');
+    if (!sel) return;
+    const { side, stat } = sel.dataset;
+    const val = Math.max(-6, Math.min(6, Number(sel.value) || 0));
+    if (side === "my" && stat in myStatOverrides) myStatOverrides[stat] = val;
+    else if (side === "opp" && stat in oppStatOverrides) oppStatOverrides[stat] = val;
+    render();
+  });
+
+  panelEl.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && ev.target?.classList?.contains?.("ps-ba-move-input")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const addBtn = panelEl?.querySelector?.('[data-action="add-note-move"]');
+      if (addBtn) {
+        handlePickerAction("add-note-move", addBtn);
+        render();
+      }
+    }
   });
 
   document.addEventListener("click", (ev) => {
@@ -383,7 +509,7 @@ function ensurePanel() {
       openPicker = null;
       render();
     }
-    if (panelEl && !insidePanel && typeof requestAnimationFrame === "function") {
+    if (panelEl && battles.size > 0 && !insidePanel && typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
         if (!panelEl) return;
         const prevRoom = activeRoomId;
@@ -438,6 +564,7 @@ function unwrapSockJs(raw) {
 }
 
 function handleRawPayload(raw) {
+  if (!raw.includes(">battle-")) return;
   let currentRoom = null;
   const grouped = new Map();
 
@@ -458,13 +585,13 @@ function handleRawPayload(raw) {
   for (const [roomId, roomLines] of grouped.entries()) {
     const chunk = roomLines.join("\n");
     if (chunk.includes("|deinit")) {
-      battles.delete(roomId);
-      roomNotes.delete(roomId);
-      myFormOverrides.delete(roomId);
+      deleteRoomState(roomId);
       if (activeRoomId === roomId) {
         activeRoomId = battles.keys().next().value ?? null;
         selectedOppKey = null;
         selectedMyIdx = null;
+        resetMyPreview();
+        resetOppPreview();
         openPicker = null;
       }
       continue;
@@ -479,11 +606,33 @@ function handleRawPayload(raw) {
     if (state.formatId && !setProvider.getCachedFormat(state.formatId)) {
       settingsReady
         .then(() => setProvider.loadFormat(state.formatId))
-        .then(() => render())
+        .then(() => scheduleRender())
         .catch(() => {});
     }
   }
-  render();
+  scheduleRender();
+  if (!findShowdownBattleContext().visibleRoomEl && typeof setTimeout === "function") {
+    setTimeout(() => scheduleRender(), 150);
+  }
+}
+
+const dexSpeciesAbilities = new Map();
+const dexSpeciesLearnsets = new Map();
+const dexQueryRequested = new Set();
+
+function queryDexAbilities(species) {
+  const id = toID(String(species ?? "").replace(/-\*$/, ""));
+  if (!id || id === "unknown") return [];
+  const cached = dexSpeciesAbilities.get(id);
+  if (!dexQueryRequested.has(id)) {
+    dexQueryRequested.add(id);
+    try {
+      window.postMessage({ source: "ps-assistant-dex-query", species }, "*");
+    } catch {
+      // Non-window test environment
+    }
+  }
+  return cached ?? [];
 }
 
 window.addEventListener("message", (event) => {
@@ -495,6 +644,18 @@ window.addEventListener("message", (event) => {
   const data = event.data;
   if (typeof data?.payload === "string" && (data.source === "ps-assistant-ws" || data.source === "ps-assistant-sim")) {
     handleRawPayload(data.payload);
+  } else if (data?.source === "ps-assistant-dex-result" && data.species) {
+    const id = toID(String(data.species).replace(/-\*$/, ""));
+    let updated = false;
+    if (Array.isArray(data.abilities) && data.abilities.length) {
+      dexSpeciesAbilities.set(id, data.abilities);
+      updated = true;
+    }
+    if (Array.isArray(data.learnset) && data.learnset.length) {
+      dexSpeciesLearnsets.set(id, data.learnset);
+      updated = true;
+    }
+    if (updated) scheduleRender();
   }
 });
 window.postMessage({ source: "ps-assistant-ready" }, "*");
@@ -505,52 +666,93 @@ function hpFillClass(hp) {
   return "";
 }
 
+const STATUS_META = {
+  brn: {
+    label: "Burned",
+    svg: '<path d="M6.4 1.3c.3 1.7-.7 2.6-1.3 3.4-.5.7-.4 1.3.1 1.7.1-.7.7-1.3 1.2-1.8C7.7 5.7 8.8 7 8.8 8.6 8.8 10.2 7.5 11.2 6 11.2c-1.7 0-2.9-1.2-2.9-2.8 0-1.4.8-2.5 1.8-3.5.7-.7 1.3-1.6 1.5-3.6z"/>',
+  },
+  par: {
+    label: "Paralyzed",
+    svg: '<path d="M6.9 1.2L2.8 6.6h2.7L4.7 10.8l4.5-5.6H6.4z"/>',
+  },
+  psn: {
+    label: "Poisoned",
+    svg: '<path d="M6 1.5C4.5 3.6 3.1 5.4 3.1 7.4a2.9 2.9 0 005.8 0c0-2-1.4-3.8-2.9-5.9z"/>',
+  },
+  tox: {
+    label: "Badly Poisoned",
+    svg: '<circle cx="6" cy="5.4" r="3.4"/><rect x="4.3" y="8.2" width="3.4" height="2" rx="0.6"/><circle cx="4.8" cy="5.2" r="0.8" fill="currentColor" opacity="0.25"/><circle cx="7.2" cy="5.2" r="0.8" fill="currentColor" opacity="0.25"/>',
+  },
+  slp: {
+    label: "Asleep",
+    svg: '<path d="M7.8 2.1a4.2 4.2 0 102.3 7.1A3.6 3.6 0 017.8 2.1z"/>',
+  },
+  frz: {
+    label: "Frozen",
+    svg: '<path d="M6 1.3v9.4M1.9 3.6l8.2 4.8M10.1 3.6L1.9 8.4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" fill="none"/>',
+  },
+};
+
+function renderStatusMark(mon) {
+  if (mon.fainted || !mon.status) return "";
+  const code = String(mon.status).toLowerCase();
+  const meta = STATUS_META[code];
+  if (!meta) return "";
+  return `<span class="ps-ba-status is-${code}" title="${meta.label} (${code.toUpperCase()})"><svg viewBox="0 0 12 12" aria-hidden="true">${meta.svg}</svg></span>`;
+}
+
+function renderTeamSlot({ mon, name, isSelected, attrs, extraClass = "", spriteUrl = "", spriteFailed = true, hasNote = false, statusFirst = false }) {
+  const hp = mon.fainted ? 0 : (mon.hpPercent ?? 100);
+  const statusLabel = !mon.fainted && mon.status && STATUS_META[mon.status] ? `, ${STATUS_META[mon.status].label}` : "";
+  const statusHtml = renderStatusMark(mon);
+  const dotsHtml = `${!statusFirst ? statusHtml : ""}${hasNote ? `<span class="ps-ba-dot is-noted" title="Has notes"></span>` : ""}${mon.active ? `<span class="ps-ba-dot is-active" title="Active"></span>` : ""}`;
+  const spriteHtml = spriteFailed || !spriteUrl
+    ? ""
+    : `<img class="ps-ba-slot-sprite" src="${escapeHtml(spriteUrl)}" alt="${escapeHtml(name)}" data-sprite-url="${escapeHtml(spriteUrl)}" />`;
+  return `<button type="button" class="ps-ba-slot ${extraClass} ${isSelected ? "is-selected" : ""} ${mon.fainted ? "is-fainted" : ""}" ${attrs} title="${escapeHtml(`${name} (${mon.fainted ? "Fainted" : `${hp}%${statusLabel}`})`)}">
+    <div class="ps-ba-slot-top">
+      ${statusFirst ? statusHtml : ""}${spriteHtml}
+      <span class="ps-ba-slot-name">${escapeHtml(name)}</span>
+      <span class="ps-ba-dots">${dotsHtml}</span>
+    </div>
+    <div class="ps-ba-slot-hp-row">
+      <div class="ps-ba-hp-bar"><div class="ps-ba-hp-fill ${hpFillClass(hp)}" style="width:${hp}%"></div></div>
+      <span class="ps-ba-slot-hp-txt">${mon.fainted ? "FNT" : `${hp}%`}</span>
+    </div>
+  </button>`;
+}
+
 function renderTeamMatrix(state, resolvedMyIdx, selectedOppKeyResolved, notesMap) {
   const mySlots = Array.from({ length: 6 }, (_, i) => {
     const mon = state.myTeam[i];
     if (!mon) return `<div class="ps-ba-slot is-empty">—</div>`;
-    const isSelected = i === resolvedMyIdx;
-    const hp = mon.fainted ? 0 : (mon.hpPercent ?? 100);
-    return `<button type="button" class="ps-ba-slot ${isSelected ? "is-selected" : ""} ${mon.fainted ? "is-fainted" : ""}" data-action="select-my" data-idx="${i}" title="${escapeHtml(`${mon.species} (${mon.fainted ? "Fainted" : `${hp}%`})`)}">
-      <div class="ps-ba-slot-top">
-        <span class="ps-ba-slot-name">${escapeHtml(mon.species)}</span>
-        <span class="ps-ba-dots">${mon.active ? `<span class="ps-ba-dot is-active" title="Active"></span>` : ""}</span>
-      </div>
-      <div class="ps-ba-slot-hp-row">
-        <div class="ps-ba-hp-bar"><div class="ps-ba-hp-fill ${hpFillClass(hp)}" style="width:${hp}%"></div></div>
-        <span class="ps-ba-slot-hp-txt">${mon.fainted ? "FNT" : `${hp}%`}</span>
-      </div>
-    </button>`;
+    return renderTeamSlot({
+      mon,
+      name: mon.species,
+      isSelected: i === resolvedMyIdx,
+      attrs: `data-action="select-my" data-idx="${i}"`,
+    });
   }).join("");
 
   const oppSlots = Array.from({ length: 6 }, (_, i) => {
     const mon = state.oppTeam[i];
     if (!mon) return `<div class="ps-ba-slot is-empty" title="Unrevealed Pokémon">?</div>`;
-    const isSelected = mon.key === selectedOppKeyResolved;
-    const hp = mon.fainted ? 0 : (mon.hpPercent ?? 100);
     const n = notesMap.get(mon.key);
     const hasNote = Boolean(n && (n.item !== undefined || n.ability || n.teraType || n.species || n.pinnedMoves?.length));
     const displayName = n?.species || mon.species;
     const spriteUrl = getPokemonSpriteUrl(state.gen, displayName);
     const spriteFailed = !spriteUrl || failedSprites.has(spriteUrl);
-    return `<button type="button" class="ps-ba-slot is-opp-sprite ${isSelected ? "is-selected" : ""} ${mon.fainted ? "is-fainted" : ""} ${spriteFailed ? "is-sprite-error" : ""}" data-action="select-opp" data-key="${escapeHtml(mon.key)}" title="${escapeHtml(`${displayName} (${mon.fainted ? "Fainted" : `${hp}%`})`)}">
-      <div class="ps-ba-slot-top">
-        ${
-          spriteFailed
-            ? ""
-            : `<img class="ps-ba-slot-sprite" src="${escapeHtml(spriteUrl)}" alt="${escapeHtml(displayName)}" data-sprite-url="${escapeHtml(spriteUrl)}" />`
-        }
-        <span class="ps-ba-slot-name">${escapeHtml(displayName)}</span>
-        <span class="ps-ba-dots">
-          ${hasNote ? `<span class="ps-ba-dot is-noted" title="Has notes"></span>` : ""}
-          ${mon.active ? `<span class="ps-ba-dot is-active" title="Active"></span>` : ""}
-        </span>
-      </div>
-      <div class="ps-ba-slot-hp-row">
-        <div class="ps-ba-hp-bar"><div class="ps-ba-hp-fill ${hpFillClass(hp)}" style="width:${hp}%"></div></div>
-        <span class="ps-ba-slot-hp-txt">${mon.fainted ? "FNT" : `${hp}%`}</span>
-      </div>
-    </button>`;
+    return renderTeamSlot({
+      mon,
+      name: displayName,
+      isSelected: mon.key === selectedOppKeyResolved,
+      attrs: `data-action="select-opp" data-key="${escapeHtml(mon.key)}"`,
+      extraClass: `is-opp-sprite ${spriteFailed ? "is-sprite-error" : ""}`,
+      spriteUrl,
+      spriteFailed,
+      hasNote,
+      statusFirst: true,
+    });
   }).join("");
 
   return `<div class="ps-ba-team-grid">
@@ -635,7 +837,7 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
   const speedHtml =
     oppSpe !== undefined
       ? `<div class="ps-ba-speed-pill" title="${escapeHtml(`Most likely Speed: ${oppSpe}`)}">
-          <span>Spe ${oppSpe}</span>
+          <span class="ps-ba-speed-lbl">SPE</span><span>${oppSpe}</span>
         </div>`
       : "";
 
@@ -661,72 +863,146 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
   const teraTag = teraConfirmed ? "100%" : notes.teraType ? "Note" : pred.teraTypes[0] ? pct(pred.teraTypes[0].probability) : "?";
   const teraCls = teraConfirmed ? "is-confirmed" : notes.teraType ? "is-noted" : "";
 
-  // 4 Teambuilder Move Slots
-  const confirmedMoves = mon.moves.slice(0, 4);
-  const pinnedMoves = notes.pinnedMoves ?? [];
-  const usedIds = new Set([...confirmedMoves, ...pinnedMoves].map((m) => toID(m)));
-  const autoMoves = pred.moves.filter((m) => !usedIds.has(toID(m.value)));
-
-  const slots = [];
-  for (const m of confirmedMoves) slots.push({ name: m, kind: "confirmed", prob: 1 });
-  pinnedMoves.forEach((m, pinIdx) => {
-    if (slots.length < 4) slots.push({ name: m, kind: "noted", prob: 1, pinIdx });
-  });
-  for (const m of autoMoves) {
-    if (slots.length >= 4) break;
-    slots.push({ name: m.value, kind: "auto", prob: m.probability });
-  }
-  while (slots.length < 4) slots.push({ name: "Unknown", kind: "empty", prob: 0 });
-
-  const baseCandidates = pred.baseMoves.filter((m) => !confirmedMoves.some((cm) => toID(cm) === toID(m.value))).slice(0, 10);
-
-  const movesGridHtml = slots
-    .map((slot, slotIdx) => {
-      if (slot.kind === "confirmed") {
-        return `<div class="ps-ba-move-slot is-confirmed" title="Confirmed in battle">
-          <span class="ps-ba-move-slot-name">${escapeHtml(slot.name)}</span>
-          <span class="ps-ba-pill-tag is-confirmed">100%</span>
-        </div>`;
+  // Probable Sets / EV Spread Picker
+  const EV_STATS = [
+    ["hp", "HP"],
+    ["atk", "Atk"],
+    ["def", "Def"],
+    ["spa", "SpA"],
+    ["spd", "SpD"],
+    ["spe", "Spe"],
+  ];
+  const EV_PRESETS = [
+    { label: "Fast Physical", evs: { hp: 0, atk: 252, def: 0, spa: 0, spd: 4, spe: 252 }, nature: "Jolly" },
+    { label: "Adamant Attacker", evs: { hp: 0, atk: 252, def: 0, spa: 0, spd: 4, spe: 252 }, nature: "Adamant" },
+    { label: "Fast Special", evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 }, nature: "Timid" },
+    { label: "Modest Special", evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 }, nature: "Modest" },
+    { label: "Phys Tank", evs: { hp: 252, atk: 0, def: 252, spa: 0, spd: 4, spe: 0 }, nature: "Bold" },
+    { label: "SpD Tank", evs: { hp: 252, atk: 0, def: 4, spa: 0, spd: 252, spe: 0 }, nature: "Calm" },
+  ];
+  const formatEvSpread = (evs, nature) => {
+    const parts = [];
+    const vals = EV_STATS.map(([k]) => evs?.[k] ?? 0);
+    if (vals[0] > 0 && vals.every((v) => v === vals[0])) {
+      parts.push(`${vals[0]} All`);
+    } else {
+      for (const [k, lbl] of EV_STATS) {
+        if ((evs?.[k] ?? 0) > 0) parts.push(`${evs[k]} ${lbl}`);
       }
-      const isOpen = openPicker?.type === "move" && openPicker?.slotIdx === slotIdx;
-      const isRight = slotIdx % 2 === 1;
-      const tag = slot.kind === "noted" ? "Note" : slot.kind === "auto" ? pct(slot.prob) : "—";
-      const cls = slot.kind === "noted" ? "is-noted" : "";
-      const pinIdx = slot.kind === "noted" ? slot.pinIdx : -1;
+    }
+    return `${parts.length ? parts.join(" / ") : "0 EVs"} · ${nature || "Hardy"}`;
+  };
+  const spreadKey = (evs, nature) => `${EV_STATS.map(([k]) => evs?.[k] ?? 0).join("/")}|${nature || "Hardy"}`;
 
-      const menu = isOpen
-        ? `<div class="ps-ba-popover ${isRight ? "is-right" : ""}">
-            ${
-              slot.kind === "noted"
-                ? `<button type="button" class="ps-ba-pop-item" data-action="set-note-move" data-opp-key="${escapeHtml(oppKey)}" data-pin-idx="${pinIdx}" data-val="__auto__">
-                    <span>Clear pin (Auto)</span>
-                  </button>`
-                : ""
-            }
-            ${
-              baseCandidates.length
-                ? baseCandidates
-                    .map(
-                      (c) => `<button type="button" class="ps-ba-pop-item ${toID(slot.name) === toID(c.value) ? "is-selected" : ""}" data-action="set-note-move" data-opp-key="${escapeHtml(oppKey)}" data-pin-idx="${pinIdx}" data-val="${escapeHtml(c.value)}">
-                        <span>${escapeHtml(c.value)}</span>
-                        <span class="ps-ba-pop-prob">${pct(c.probability)}</span>
-                      </button>`,
-                    )
-                    .join("")
-                : `<div class="ps-ba-muted" style="padding:4px 6px;">No candidate moves available</div>`
-            }
-          </div>`
-        : "";
+  const hasEvNote = Boolean(notes.evs || notes.nature);
+  const evRanges = pred.evRanges ?? {};
+  const isSpreadWithinRanges = (evs) =>
+    EV_STATS.every(([stat]) => {
+      const range = evRanges[stat] ?? { min: 0, max: 252 };
+      const value = evs?.[stat] ?? 0;
+      return value >= range.min && value <= range.max;
+    });
+  const spreadMap = new Map();
+  for (const s of pred.sets ?? []) {
+    const evs = s.set?.evs ?? {};
+    if (!isSpreadWithinRanges(evs)) continue;
+    const nature = s.set?.nature ?? "Hardy";
+    const key = spreadKey(evs, nature);
+    const prev = spreadMap.get(key);
+    if (prev) prev.prob += s.probability;
+    else spreadMap.set(key, { key, evs, nature, prob: s.probability, label: formatEvSpread(evs, nature) });
+  }
+  const spreadRows = [...spreadMap.values()].sort((a, b) => b.prob - a.prob);
+  const spreadProbTotal = spreadRows.reduce((total, spread) => total + spread.prob, 0) || 1;
+  const probableSpreads = spreadRows.slice(0, 6).map((spread) => ({
+    ...spread,
+    prob: spread.prob / spreadProbTotal,
+  }));
+  const topSpread = probableSpreads[0];
+  const topSet = pred.sets[0];
+  const activeEvs = notes.evs ?? topSpread?.evs ?? topSet?.set?.evs ?? {};
+  const activeNature = notes.nature ?? topSpread?.nature ?? topSet?.set?.nature ?? "Hardy";
+  const activeEvKey = spreadKey(activeEvs, activeNature);
+  const evText = formatEvSpread(activeEvs, activeNature);
+  const evTag = hasEvNote ? "Note" : topSpread ? pct(topSpread.prob) : "Auto";
+  const evCls = hasEvNote ? "is-noted" : "";
+  const presetSpreads = EV_PRESETS.filter((p) => isSpreadWithinRanges(p.evs) && !spreadMap.has(spreadKey(p.evs, p.nature)));
+  const isEvOpen = openPicker?.type === "evs";
 
-      return `<div class="ps-ba-picker-wrap">
-        <button type="button" class="ps-ba-move-slot ${cls}" data-action="open-picker" data-picker="move" data-slot="${slotIdx}" title="Click to pin predicted move">
-          <span class="ps-ba-move-slot-name">${escapeHtml(slot.name)}</span>
-          <span class="ps-ba-pill-tag ${cls}">${tag}</span>
-        </button>
-        ${menu}
-      </div>`;
-    })
-    .join("");
+  const evMenuHtml = isEvOpen
+    ? `<div class="ps-ba-popover ps-ba-ev-popover">
+        ${
+          hasEvNote
+            ? `<button type="button" class="ps-ba-pop-item" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="__auto__">
+                <span>Auto (Reset EV Spread)</span>
+              </button>`
+            : ""
+        }
+        ${
+          probableSpreads.length
+            ? `<div class="ps-ba-ev-subhead">Probable Spreads</div>` +
+              probableSpreads
+                .map(
+                  (sp) => `<button type="button" class="ps-ba-pop-item ${hasEvNote && activeEvKey === sp.key ? "is-selected" : ""}" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="${escapeHtml(JSON.stringify({ evs: sp.evs, nature: sp.nature }))}">
+                    <span>${escapeHtml(sp.label)}</span>
+                    <span class="ps-ba-pop-prob">${pct(sp.prob)}</span>
+                  </button>`,
+                )
+                .join("")
+            : ""
+        }
+        ${
+          presetSpreads.length
+            ? `<div class="ps-ba-ev-subhead">Common Presets</div>` +
+              presetSpreads
+                .map(
+                  (p) => `<button type="button" class="ps-ba-pop-item ${hasEvNote && activeEvKey === spreadKey(p.evs, p.nature) ? "is-selected" : ""}" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="${escapeHtml(JSON.stringify({ evs: p.evs, nature: p.nature }))}">
+                    <span>${escapeHtml(formatEvSpread(p.evs, p.nature))}</span>
+                    <span class="ps-ba-pop-prob">${escapeHtml(p.label)}</span>
+                  </button>`,
+                )
+                .join("")
+            : ""
+        }
+        <div class="ps-ba-ev-editor">
+          <div class="ps-ba-ev-subhead">Custom EVs &amp; Nature</div>
+          <div class="ps-ba-ev-grid">
+            ${EV_STATS.map(
+              ([k, lbl]) => {
+                const range = evRanges[k] ?? { min: 0, max: 252 };
+                const constrained = range.min > 0 || range.max < 252;
+                return `<label class="ps-ba-ev-field" title="${constrained ? `Damage rolls support ${range.min}–${range.max} ${lbl} EVs` : `${lbl} EVs`}">
+                <span>${lbl}${constrained ? `<small class="ps-ba-ev-range">${range.min}–${range.max}</small>` : ""}</span>
+                <input type="number" class="ps-ba-ev-input" data-stat="${k}" min="${range.min}" max="${range.max}" step="4" value="${activeEvs[k] ?? 0}" />
+              </label>`;
+              },
+            ).join("")}
+          </div>
+          <div class="ps-ba-ev-actions">
+            <select class="ps-ba-nature-select" aria-label="Opponent Nature">
+              ${Object.keys(NATURES)
+                .map((n) => `<option value="${escapeHtml(n)}" ${n === activeNature ? "selected" : ""}>${escapeHtml(n)}</option>`)
+                .join("")}
+            </select>
+            <button type="button" class="ps-ba-ev-apply" data-action="set-note-evs-custom" data-opp-key="${escapeHtml(oppKey)}">Apply</button>
+          </div>
+        </div>
+      </div>`
+    : "";
+
+  const evSectionHtml = `<div class="ps-ba-picker-wrap">
+    <button type="button" class="ps-ba-ev-btn ${evCls}" data-action="open-picker" data-picker="evs" title="Click to choose probable EV spread or customize EVs">
+      <div class="ps-ba-ev-left">
+        <span class="ps-ba-ev-lbl">EV Spread</span>
+        <span class="ps-ba-ev-text">${escapeHtml(evText)}</span>
+      </div>
+      <div class="ps-ba-ev-right">
+        <span class="ps-ba-pill-tag ${evCls}">${escapeHtml(evTag)}</span>
+        <span>▾</span>
+      </div>
+    </button>
+    ${evMenuHtml}
+  </div>`;
 
   return `<div class="ps-ba-tb-card">
     <div class="ps-ba-tb-head">
@@ -777,33 +1053,80 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
         allowNone: false,
       })}
     </div>
-    <div class="ps-ba-moves-grid">${movesGridHtml}</div>
+    ${evSectionHtml}
   </div>`;
 }
 
-function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveIds, defenderHpPercent = 100) {
+const moveDatalistCache = new Map();
+function getMoveDatalistHtml(genNum, oppSpecies = "", predBaseMoves = []) {
+  const key = genNum || 9;
+  const gen = Generations.get(key);
+  const spId = toID(String(oppSpecies).replace(/-\*$/, ""));
+  const learnset = spId ? dexSpeciesLearnsets.get(spId) : undefined;
+  const cacheKey = `${key}|${spId}|${learnset?.length ? `ls:${learnset.length}` : `base:${predBaseMoves.map((m) => toID(m.value)).join(",")}`}`;
+
+  if (!moveDatalistCache.has(cacheKey)) {
+    const names = new Set();
+    if (learnset?.length) {
+      for (const mvId of learnset) {
+        const mv = gen.moves.get(mvId);
+        if (mv && !mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
+      }
+      for (const pm of predBaseMoves) {
+        const mv = gen.moves.get(toID(pm.value));
+        if (mv && !mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
+      }
+    } else if (predBaseMoves.length) {
+      for (const pm of predBaseMoves) {
+        const mv = gen.moves.get(toID(pm.value));
+        if (mv && !mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
+      }
+    } else {
+      for (const mv of gen.moves) {
+        if (!mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
+      }
+    }
+    const opts = Array.from(names)
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => `<option value="${escapeHtml(name)}"></option>`)
+      .join("");
+    moveDatalistCache.set(cacheKey, `<datalist id="ps-ba-moves-datalist">${opts}</datalist>`);
+  }
+  return moveDatalistCache.get(cacheKey);
+}
+
+function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveIds, defenderHpPercent = 100, oppKey = "", genNum = 9, oppSpecies = "", predBaseMoves = []) {
   const attacks = moves.filter((m) => !m.isStatus);
   const statuses = moves.filter((m) => m.isStatus);
 
   const rows = attacks
     .map((m) => {
+      const koPctMatch = (m.koShort || "").match(/(\d+(?:\.\d+)?)%/);
+      const highKoChance = Boolean(koPctMatch && Number(koPctMatch[1]) > 80);
       const isOhko = /\bOHKO\b/i.test(m.koShort || "") || m.maxPercent >= defenderHpPercent;
       const is2hko = !isOhko && (/\b2HKO\b/i.test(m.koShort || "") || m.maxPercent * 2 >= defenderHpPercent);
-      const koClass = isOhko
-        ? isDefense
+      const isDangerOpp = isDefense && (isOhko || highKoChance || m.maxPercent > defenderHpPercent * 0.8);
+      const koClass = isDefense
+        ? isDangerOpp
           ? "is-danger"
-          : "is-ohko"
-        : is2hko
-          ? isDefense
+          : is2hko
             ? "is-warn"
-            : "is-2hko"
-          : "";
+            : ""
+        : isOhko
+          ? "is-ohko"
+          : is2hko
+            ? "is-2hko"
+            : "is-yours";
       const moveId = toID(m.moveName);
       const isConfirmed = isDefense && confirmedMoveIds?.has(moveId);
       const isNoted = isDefense && !isConfirmed && pinnedMoveIds?.has(moveId);
       const probLabel = isConfirmed ? "100%" : isNoted ? "Note" : m.moveProbability !== undefined ? pct(m.moveProbability) : "—";
       const probClass = isConfirmed ? "is-confirmed" : isNoted ? "is-noted" : "";
-      const chanceCell = isDefense ? `<td class="ps-ba-col-prob ${probClass}">${probLabel}</td>` : "";
+      const rmBtn =
+        isNoted && oppKey
+          ? `<button type="button" class="ps-ba-move-rm" data-action="remove-note-move" data-opp-key="${escapeHtml(oppKey)}" data-move="${escapeHtml(m.moveName)}" title="Remove noted move">×</button>`
+          : "";
+      const chanceCell = isDefense ? `<td class="ps-ba-col-prob ${probClass}">${probLabel}${rmBtn}</td>` : "";
       const rollsTitle = m.rolls.length ? `Rolls (${m.minDamage}–${m.maxDamage} HP): ${m.rolls.join(", ")}` : m.koText;
       const rollsRow =
         showRolls && m.rolls.length
@@ -822,11 +1145,27 @@ function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveId
   const statusNote = statuses.length
     ? `<div class="ps-ba-status-note">Status: ${statuses
         .map((s) => {
-          const prob = isDefense && s.moveProbability !== undefined ? ` ${pct(s.moveProbability)}` : "";
-          return `${escapeHtml(s.moveName)}${prob}`;
+          const moveId = toID(s.moveName);
+          const isConfirmed = isDefense && confirmedMoveIds?.has(moveId);
+          const isNoted = isDefense && !isConfirmed && pinnedMoveIds?.has(moveId);
+          const prob = isDefense && isNoted ? " (Note)" : isDefense && s.moveProbability !== undefined ? ` ${pct(s.moveProbability)}` : "";
+          const rmBtn =
+            isNoted && oppKey
+              ? `<button type="button" class="ps-ba-move-rm" data-action="remove-note-move" data-opp-key="${escapeHtml(oppKey)}" data-move="${escapeHtml(s.moveName)}" title="Remove noted move">×</button>`
+              : "";
+          return `${escapeHtml(s.moveName)}${prob}${rmBtn}`;
         })
         .join(", ")}</div>`
     : "";
+
+  const addMoveRow =
+    isDefense && oppKey
+      ? `<div class="ps-ba-move-add-row">
+          <input type="text" class="ps-ba-move-input" list="ps-ba-moves-datalist" placeholder="+ Add ${escapeHtml(String(oppSpecies || "opp").replace(/-\*$/, ""))} move..." aria-label="Add opponent potential move" />
+          <button type="button" class="ps-ba-move-add-btn" data-action="add-note-move" data-opp-key="${escapeHtml(oppKey)}">Add</button>
+          ${getMoveDatalistHtml(genNum, oppSpecies, predBaseMoves)}
+        </div>`
+      : "";
 
   return `
     <div class="ps-ba-table-block">
@@ -845,13 +1184,29 @@ function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveId
         </tbody>
       </table>
       ${statusNote}
+      ${addMoveRow}
     </div>`;
+}
+
+function renderPokeballLogo(cls = "ps-ba-stance-icon") {
+  return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">
+    <path fill="currentColor" d="M3.1 10.8a9 9 0 0 1 17.8 0h-5.6a3.5 3.5 0 0 0-6.6 0H3.1Z"/>
+    <path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M3.1 13.2a9 9 0 0 0 17.8 0h-5.6a3.5 3.5 0 0 1-6.6 0H3.1Z"/>
+    <circle cx="12" cy="12" r="2.1" fill="currentColor"/>
+  </svg>`;
 }
 
 function render() {
   const root = ensurePanel();
   if (!root) return;
-  const canCoverChat = syncPanelLayout(root);
+  const { canCoverChat, standby } = syncPanelLayout(root);
+  if (standby) {
+    root.innerHTML = `<div class="ps-ba-standby" title="PS Battle Assistant active — join or open a battle">
+      ${renderPokeballLogo("ps-ba-standby-icon")}
+      <span class="ps-ba-standby-dot" aria-hidden="true"></span>
+    </div>`;
+    return;
+  }
   const state = activeRoomId ? battles.get(activeRoomId) : undefined;
   const badge = state ? `<span class="ps-ba-badge">${escapeHtml(state.formatName)} · T${state.turn}</span>` : "";
   const resetBtn =
@@ -859,8 +1214,8 @@ function render() {
       ? `<button type="button" class="ps-ba-btn" data-action="reset-notes" title="Clear pinned notes for this battle">Reset</button>`
       : "";
   const header = `<div class="ps-ba-header" title="${canCoverChat ? "Click – to minimize and show game chat" : "Drag to move"}">
-    <div class="ps-ba-head-left"><span class="ps-ba-title">PS Battle Assistant</span>${badge}</div>
-    <div class="ps-ba-head-right">${resetBtn}<button type="button" class="ps-ba-btn" data-action="toggle-collapse" title="${collapsed ? "Expand over chat" : "Minimize to view chat"}">${collapsed ? "+" : "–"}</button></div>
+    <div class="ps-ba-head-left">${renderPokeballLogo("ps-ba-stance-icon")}<span class="ps-ba-title">PS Battle Assistant</span>${badge}</div>
+    <div class="ps-ba-head-right">${resetBtn}<button type="button" class="ps-ba-btn ps-ba-btn-collapse" data-action="toggle-collapse" title="${collapsed ? "Expand over chat" : "Minimize to view chat"}">${collapsed ? "+" : "–"}</button></div>
   </div>`;
 
   if (collapsed || !state) {
@@ -869,13 +1224,14 @@ function render() {
   }
 
   try {
-    const notesMap = getRoomNotesMap(activeRoomId);
-  const myFormMap = getMyFormMap(activeRoomId);
+    const notesMap = getOrCreateMap(roomNotes, activeRoomId);
+  const myFormMap = getOrCreateMap(myFormOverrides, activeRoomId);
 
   const activeOpp = state.oppTeam.find((p) => p.active && !p.fainted) ?? state.oppTeam[0];
   if (activeOpp && activeOpp.key !== lastActiveOppKey) {
     lastActiveOppKey = activeOpp.key;
     selectedOppKey = null;
+    resetOppPreview();
     openPicker = null;
   }
   const selectedOppMon = state.oppTeam.find((p) => p.key === selectedOppKey) ?? activeOpp;
@@ -885,6 +1241,7 @@ function render() {
   if (activeMySpecies && activeMySpecies !== lastActiveMySpecies) {
     lastActiveMySpecies = activeMySpecies;
     selectedMyIdx = null;
+    resetMyPreview();
     openPicker = null;
   }
   const activeMyIdx = state.myTeam.findIndex((p) => p.active && !p.fainted);
@@ -902,14 +1259,20 @@ function render() {
   if (selectedOppMon) {
     const rawNotes = notesMap.get(selectedOppMon.key) ?? { pinnedMoves: [] };
     const lookupSpecies = rawNotes.species || selectedOppMon.species;
+    const dexAbilities = queryDexAbilities(lookupSpecies);
     const candidates = setProvider.getSetsForSpecies(
       state.formatId,
       lookupSpecies,
       selectedOppMon.level,
       selectedOppMon.moves,
       selectedOppMon.species,
+      dexAbilities,
     );
-    selectedPred = predictPokemonSets(state.gen, selectedOppMon, candidates, rawNotes);
+    const usageStats = setProvider.getStatsForSpecies(state.formatId, lookupSpecies, selectedOppMon.species);
+    selectedPred = predictPokemonSets(state.gen, selectedOppMon, candidates, rawNotes, dexAbilities, {
+      formatId: state.formatId,
+      usageStats,
+    });
     activeNotes = selectedPred.notes;
     notesMap.set(selectedOppMon.key, activeNotes);
     if (selectedPred.clearedNotes.length) {
@@ -923,7 +1286,8 @@ function render() {
           oppTera: oppTeraOverride,
           myTera: myTeraOverride,
           mySpecies: mySpeciesOverride,
-          oppBoost: oppBoostOverride,
+          myBoostOverrides: myStatOverrides,
+          oppBoostOverrides: oppStatOverrides,
           notes: activeNotes,
         })
       : [];
@@ -970,23 +1334,57 @@ function render() {
   const fallbackNotice = [
     calc?.myCalcFallback ? `Using base ${calc.myCalcFallback.base} stats (${calc.myCalcFallback.requested} not in calc data)` : "",
     calc?.oppCalcFallback ? `Using base ${calc.oppCalcFallback.base} stats (${calc.oppCalcFallback.requested} not in calc data)` : "",
+    calc?.intimidatePreview ?? "",
   ]
     .filter(Boolean)
     .join(" · ");
   const noticeText = [lastClearedNotice, fallbackNotice].filter(Boolean).join(" · ");
 
-  const controlsBar = `<div class="ps-ba-controls-bar">
-    <div class="ps-ba-controls">
-      ${myFormHtml}
-      ${noticeText ? `<span class="ps-ba-notice">${escapeHtml(noticeText)}</span>` : ""}
-    </div>
-    <div class="ps-ba-controls">
-      <button type="button" class="ps-ba-toggle ${myTeraOverride ? "is-on" : ""}" data-action="toggle-my-tera">My Tera</button>
-      <button type="button" class="ps-ba-toggle ${oppTeraOverride ? "is-on" : ""}" data-action="toggle-opp-tera">Opp Tera</button>
-      <button type="button" class="ps-ba-toggle ${oppBoostOverride === 1 ? "is-on" : ""}" data-action="toggle-opp-boost" data-val="1">+1</button>
-      <button type="button" class="ps-ba-toggle ${oppBoostOverride === 2 ? "is-on" : ""}" data-action="toggle-opp-boost" data-val="2">+2</button>
-      <button type="button" class="ps-ba-toggle ${showRolls ? "is-on" : ""}" data-action="toggle-rolls">Rolls</button>
-    </div>
+  const renderModRow = (side, labelText, teraOn, autoStages, overrides, rightBtnHtml) => {
+    const teraAction = side === "my" ? "toggle-my-tera" : "toggle-opp-tera";
+    const statCells = STAT_MOD_KEYS.map(({ key, label }) => {
+      const isManual = overrides[key] !== undefined;
+      const val = isManual ? overrides[key] : (autoStages?.[key] ?? 0);
+      const cls = [
+        val > 0 ? "is-pos" : val < 0 ? "is-neg" : "",
+        isManual ? "is-manual" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const options = STAGE_VALUES.map(
+        (n) => `<option value="${n}" ${n === val ? "selected" : ""}>${n > 0 ? `+${n}` : n}</option>`,
+      ).join("");
+      return `<div class="ps-ba-stat-chip ${cls}" title="${isManual ? `Manual ${label} override (${val > 0 ? `+${val}` : val}). Click ${label} to revert to Auto.` : `Auto ${label} stage (${val > 0 ? `+${val}` : val}). Pick a value to override.`}">
+        <button type="button" class="ps-ba-stat-lbl" data-action="reset-stat" data-side="${side}" data-stat="${key}" title="Revert ${label} to Auto">${label}</button>
+        <select class="ps-ba-stat-select" data-action="set-stat-mod" data-side="${side}" data-stat="${key}" aria-label="${side === "my" ? "Your" : "Opponent"} ${label} stage">${options}</select>
+      </div>`;
+    }).join("");
+    return `<div class="ps-ba-stat-row">
+      <div class="ps-ba-team-label ${side === "my" ? "is-you" : "is-opp"}">${labelText}</div>
+      <button type="button" class="ps-ba-toggle ${teraOn ? "is-on" : ""}" data-action="${teraAction}">Tera</button>
+      ${statCells}
+      ${rightBtnHtml}
+    </div>`;
+  };
+
+  const myAutoBoosts = calc?.myEffectiveBoosts ?? myMon?.boosts;
+  const oppAutoBoosts = calc?.oppEffectiveBoosts ?? selectedOppMon?.boosts;
+  const hasAnyStatOverride = STAT_MOD_KEYS.some(
+    ({ key }) => myStatOverrides[key] !== undefined || oppStatOverrides[key] !== undefined,
+  );
+  const rollsBtn = `<button type="button" class="ps-ba-toggle ${showRolls ? "is-on" : ""}" data-action="toggle-rolls">Rolls</button>`;
+  const resetStatsBtn = `<button type="button" class="ps-ba-toggle" data-action="reset-stats" ${hasAnyStatOverride ? "" : "disabled"} title="Revert all manual stat stage overrides to Auto">Auto</button>`;
+
+  const controlsBar = `<div class="ps-ba-controls-stack">
+    ${renderModRow("my", "You", myTeraOverride, myAutoBoosts, myStatOverrides, rollsBtn)}
+    ${renderModRow("opp", "Opp", oppTeraOverride, oppAutoBoosts, oppStatOverrides, resetStatsBtn)}
+    ${
+      myFormHtml || noticeText
+        ? `<div class="ps-ba-controls-bar">
+            <div class="ps-ba-controls">${myFormHtml}${noticeText ? `<span class="ps-ba-notice">${escapeHtml(noticeText)}</span>` : ""}</div>
+          </div>`
+        : ""
+    }
   </div>`;
 
   const confirmedMoveIds = new Set((selectedPred?.pokemon.moves ?? []).map((m) => toID(m)));
@@ -1007,7 +1405,7 @@ function render() {
            ${
              calc
                ? `${renderCalcTable(`${effectiveMySpecies} (${myHpLabel}) → ${oppDisplayName} (${oppHpLabel})`, calc.myMovesToOpp, false, undefined, undefined, oppDefHpPct)}
-                  ${renderCalcTable(`${oppDisplayName} (${oppHpLabel}) → ${effectiveMySpecies} (${myHpLabel})`, calc.oppMovesToMe, true, confirmedMoveIds, pinnedMoveIds, myDefHpPct)}`
+                  ${renderCalcTable(`${oppDisplayName} (${oppHpLabel}) → ${effectiveMySpecies} (${myHpLabel})`, calc.oppMovesToMe, true, confirmedMoveIds, pinnedMoveIds, myDefHpPct, selectedOppMon?.key ?? "", state.gen, oppDisplayName, selectedPred?.baseMoves ?? [])}`
                : `<div class="ps-ba-muted">${escapeHtml(myMon ? `Calc unavailable for ${effectiveMySpecies} vs ${oppDisplayName}.` : "Waiting for active Pokémon data...")}</div>`
            }`
         : `<div class="ps-ba-muted">Waiting for opponent Pokémon...</div>`

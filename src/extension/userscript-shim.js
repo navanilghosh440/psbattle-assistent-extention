@@ -60,15 +60,19 @@ function installPageWsHook() {
     if (contentReady) {
       window.postMessage({ source: "ps-assistant-ws", payload }, "*");
     } else {
+      const shouldWake = !pendingFrames.length;
       pendingFrames.push(payload);
       if (pendingFrames.length > 250) pendingFrames.shift();
+      if (shouldWake) {
+        window.postMessage({ source: "ps-assistant-wake" }, "*");
+      }
     }
   }
 
   function HookedWebSocket(url, protocols) {
     const ws = protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
     ws.addEventListener("message", (event) => {
-      if (typeof event.data === "string") emitPayload(event.data);
+      if (typeof event.data === "string" && event.data.includes(">battle-")) emitPayload(event.data);
     });
     return ws;
   }
@@ -147,8 +151,33 @@ function clearCache() {
   return keys.length;
 }
 
-injectStyles(overlayCss);
 installPageWsHook();
+
+let assistantBooted = false;
+function bootAssistantIfReady() {
+  if (assistantBooted || typeof globalThis.__psBaBoot !== "function") return;
+  assistantBooted = true;
+  injectStyles(overlayCss);
+  globalThis.__psBaBoot();
+}
+
+window.addEventListener("message", (event) => {
+  if (event.data?.source !== "ps-assistant-wake") return;
+  if (
+    event.source !== window &&
+    (typeof unsafeWindow === "undefined" || event.source !== unsafeWindow) &&
+    event.origin !== location.origin
+  ) {
+    return;
+  }
+  bootAssistantIfReady();
+});
+
+const isLocalSim = location.hostname === "localhost" || location.hostname === "127.0.0.1";
+if (isLocalSim) {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootAssistantIfReady, { once: true });
+  else bootAssistantIfReady();
+}
 
 globalThis.__psAssistantApi = {
   runtime: {
@@ -196,10 +225,10 @@ globalThis.__psAssistantApi = {
 
 if (typeof GM_registerMenuCommand === "function") {
   GM_registerMenuCommand("Set Custom Sets URL", async () => {
-    const cur = gmGet(SETTINGS_KEY)?.customSetsBaseUrl ?? "";
-    const next = window.prompt("Custom Sets Base URL (leave empty for default https://data.pkmn.cc):", cur);
+    const cur = gmGet(SETTINGS_KEY) ?? {};
+    const next = window.prompt("Custom Sets Base URL (leave empty for default https://data.pkmn.cc):", cur.customSetsBaseUrl ?? "");
     if (next === null) return;
-    await globalThis.__psAssistantApi.storage.local.set({ [SETTINGS_KEY]: { customSetsBaseUrl: next.trim() } });
+    await globalThis.__psAssistantApi.storage.local.set({ [SETTINGS_KEY]: { ...cur, customSetsBaseUrl: next.trim() } });
   });
   GM_registerMenuCommand("Clear Cached Sets", () => {
     const cleared = clearCache();

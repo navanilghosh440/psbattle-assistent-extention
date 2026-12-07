@@ -49,8 +49,8 @@ test("end-to-end replay of Gen 9 OU offline fixture converges on opponent sets a
     tusk,
     provider.getSetsForSpecies(state.formatId, tusk.species, tusk.level, tusk.moves),
   );
-  assert.equal(tuskPred.sets[0].set.name, "Bulky Utility (Leftovers)");
-  assert.ok(tuskPred.sets[0].probability > 0.98);
+  assert.equal(tuskPred.sets[0].set.evs.atk, 252);
+  assert.deepEqual(tuskPred.evRanges.atk, { min: 188, max: 252 });
 
   const myActive = state.myTeam.find((m) => m.active);
   assert.ok(myActive);

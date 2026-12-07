@@ -21,7 +21,7 @@ function createManifest(target) {
   const base = {
     manifest_version: 3,
     name: "PS Battle Assistant",
-    version: "0.1.0",
+    version: pkg.version,
     description: "Predicts opponent Pokémon Showdown sets dynamically and displays live damage calculations.",
     permissions: ["storage"],
     host_permissions: ["https://data.pkmn.cc/*", "http://localhost/*", "http://127.0.0.1/*"],
@@ -60,6 +60,7 @@ async function buildTarget(target) {
     },
     outdir: outDir,
     bundle: true,
+    minify: true,
     format: "iife",
     platform: "browser",
     target: ["es2022"],
@@ -78,12 +79,33 @@ async function buildUserscript() {
   const pageHookBuild = await esbuild.build({
     entryPoints: [path.join(rootDir, "src/extension/page-hook.js")],
     bundle: true,
+    minify: true,
     write: false,
     format: "iife",
     platform: "browser",
     target: ["es2022"],
   });
   const pageHookCode = pageHookBuild.outputFiles[0].text;
+  const shimBuild = await esbuild.build({
+    entryPoints: [path.join(rootDir, "src/extension/userscript-shim.js")],
+    bundle: true,
+    minify: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+    loader: { ".css": "text" },
+    define: { __PS_BA_PAGE_HOOK__: JSON.stringify(pageHookCode) },
+  });
+  const contentBuild = await esbuild.build({
+    entryPoints: [path.join(rootDir, "src/extension/content.js")],
+    bundle: true,
+    minify: true,
+    write: false,
+    format: "iife",
+    platform: "browser",
+    target: ["es2022"],
+  });
   const banner = [
     "// ==UserScript==",
     "// @name         PS Battle Assistant",
@@ -115,18 +137,18 @@ async function buildUserscript() {
     "// ==/UserScript==",
   ].join("\n");
 
-  await esbuild.build({
-    entryPoints: [path.join(rootDir, "src/extension/userscript-entry.js")],
-    outfile,
-    bundle: true,
-    format: "iife",
-    platform: "browser",
-    target: ["es2022"],
-    loader: { ".css": "text" },
-    define: { __PS_BA_PAGE_HOOK__: JSON.stringify(pageHookCode) },
-    banner: { js: banner },
-  });
+  const userscriptSource = [
+    banner,
+    "(() => {",
+    "  globalThis.__psBaBoot = function () {",
+    contentBuild.outputFiles[0].text.trim(),
+    "  };",
+    shimBuild.outputFiles[0].text.trim(),
+    "})();",
+    "",
+  ].join("\n");
 
+  await writeFile(outfile, userscriptSource, "utf8");
   await copyFile(outfile, path.join(rootDir, "ps-battle-assistant.user.js"));
 }
 

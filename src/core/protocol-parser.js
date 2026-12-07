@@ -60,6 +60,7 @@ export function createInitialBattleState(roomId) {
       weather: undefined,
       terrain: undefined,
       trickRoom: false,
+      wonderRoom: false,
       gravity: false,
       magicRoom: false,
       neutralizingGas: false,
@@ -146,10 +147,13 @@ function findOrCreateSideMon(state, side, species, nickname, level, gender) {
       healBlocked: false,
       boostedStat: undefined,
       switchCount: 0,
+      timesAttacked: 0,
       disprovedItems: [],
       disprovedAbilities: [],
       speedGreaterThan: [],
       speedLessThan: [],
+      speedObservations: [],
+      damageObservations: [],
     };
     team.push(mon);
   } else {
@@ -172,6 +176,21 @@ function getSideMon(state, ident) {
   );
 }
 
+function syncTargetMon(state, ident, fn) {
+  const parsed = parseIdent(ident);
+  if (!parsed) return;
+  const sideMon = getSideMon(state, ident);
+  if (sideMon) fn(sideMon, true);
+  if (parsed.side === state.mySide) {
+    const me = state.myTeam.find((m) => m.active);
+    if (me) fn(me, false);
+  }
+}
+
+function applyBoostTransform(state, ident, fn) {
+  syncTargetMon(state, ident, (mon) => fn(mon.boosts));
+}
+
 function applyRequestJson(state, jsonText) {
   let req;
   try {
@@ -190,6 +209,7 @@ function applyRequestJson(state, jsonText) {
 
   const prevBoosts = new Map(state.myTeam.map((m) => [toID(m.species), m.boosts]));
   const prevBoostedStat = new Map(state.myTeam.map((m) => [toID(m.species), m.boostedStat]));
+  const prevTimesAttacked = new Map(state.myTeam.map((m) => [toID(m.species), m.timesAttacked ?? 0]));
   state.myTeam = req.side.pokemon.map((raw) => {
     const details = raw.details ?? "";
     const { species } = parseDetails(details);
@@ -210,6 +230,7 @@ function applyRequestJson(state, jsonText) {
       teraType: raw.teraType,
       terastallized: Boolean(raw.terastallized),
       boostedStat: prevBoostedStat.get(toID(species)),
+      timesAttacked: prevTimesAttacked.get(toID(species)) ?? 0,
       boosts: prevBoosts.get(toID(species)) ?? emptyBoosts(),
     };
   });
@@ -284,6 +305,85 @@ function disproveAbility(mon, rawAbility) {
   if (!mon || mon.ability) return;
   const id = toID(rawAbility);
   if (id && !mon.disprovedAbilities.includes(id)) mon.disprovedAbilities.push(id);
+}
+
+function recordDamageObservation(state, parsed, targetSideMon, prevHp, cond, myActiveMon) {
+  const dm = state.lastDirectMove;
+  if (!dm || dm.category === "Status" || dm.side === parsed.side || !targetSideMon || targetSideMon.key === dm.actorKey) {
+    return;
+  }
+  dm.hitCount = (dm.hitCount ?? 0) + 1;
+  if (dm.hitCount > 1) {
+    if (dm.obs && dm.obsOwner) {
+      const idx = dm.obsOwner.damageObservations.indexOf(dm.obs);
+      if (idx >= 0) dm.obsOwner.damageObservations.splice(idx, 1);
+      dm.obs = null;
+    }
+    return;
+  }
+  if (cond.hpPercent >= prevHp || cond.curHp === 1 || (cond.hpPercent === 1 && !cond.fainted)) return;
+  if (!state.mySide || !state.oppSide) return;
+
+  const actorSideMon = state.sideTeams[dm.side]?.find((m) => m.key === dm.actorKey);
+  const attackerIsMe = parsed.side === state.oppSide;
+  const oppMon = attackerIsMe ? targetSideMon : actorSideMon;
+  const myMon = attackerIsMe
+    ? (state.myTeam.find((m) => m.active && (!actorSideMon || toID(m.species) === toID(actorSideMon.species))) ??
+      state.myTeam.find((m) => m.active))
+    : myActiveMon;
+  if (!oppMon || !myMon || !myMon.maxHp || !myMon.stats?.spe) return;
+
+  const exactHp = !attackerIsMe && myMon.maxHp > 100 && (cond.fainted || cond.maxHp === myMon.maxHp);
+  const obs = {
+    turn: state.turn,
+    attackerSide: attackerIsMe ? "my" : "opp",
+    moveName: dm.moveName,
+    isCrit: Boolean(dm.isCrit),
+    bypassAbility: Boolean(dm.bypassAbility),
+    prevPct: prevHp,
+    newPct: cond.hpPercent,
+    fainted: cond.fainted,
+    exactHp,
+    prevCurHp: myMon.curHp,
+    newCurHp: cond.fainted ? 0 : cond.curHp,
+    mySnapshot: {
+      species: myMon.species,
+      details: myMon.details,
+      curHp: myMon.curHp,
+      maxHp: myMon.maxHp,
+      hpPercent: myMon.hpPercent,
+      status: myMon.status,
+      item: myMon.item,
+      ability: myMon.ability,
+      teraType: myMon.teraType,
+      terastallized: myMon.terastallized,
+      boostedStat: myMon.boostedStat,
+      timesAttacked: myMon.timesAttacked ?? 0,
+      boosts: { ...myMon.boosts },
+      stats: { ...myMon.stats },
+    },
+    oppSnapshot: {
+      species: oppMon.species,
+      level: oppMon.level,
+      hpPercent: oppMon.hpPercent,
+      status: oppMon.status,
+      item: oppMon.item,
+      itemRemoved: oppMon.itemRemoved,
+      ability: oppMon.ability,
+      teraType: oppMon.teraType,
+      terastallized: oppMon.terastallized,
+      boostedStat: oppMon.boostedStat,
+      timesAttacked: oppMon.timesAttacked ?? 0,
+      boosts: { ...oppMon.boosts },
+    },
+    field: { ...state.field },
+    mySideCond: { ...state.sides[state.mySide] },
+    oppSideCond: { ...state.sides[state.oppSide] },
+  };
+  oppMon.damageObservations.push(obs);
+  if (oppMon.damageObservations.length > 8) oppMon.damageObservations.shift();
+  dm.obs = obs;
+  dm.obsOwner = oppMon;
 }
 
 function finalizeSwitchInChecks(state) {
@@ -516,11 +616,17 @@ export function applyProtocolLine(state, line) {
       const actorAbilityId = toID(actor?.ability);
       state.lastDirectMove = {
         side: parsed.side,
+        actorKey: actor?.key,
+        moveName,
         moveId: toID(moveName),
         type: moveInfo.type,
         category: moveInfo.category,
         bypassAbility: ABILITY_BYPASS_ABILITIES.has(actorAbilityId) || ABILITY_BYPASS_MOVES.has(toID(moveName)),
         bypassGround: GROUND_BYPASS_MOVES.has(toID(moveName)),
+        isCrit: false,
+        hitCount: 0,
+        obs: null,
+        obsOwner: null,
       };
 
       const myActive = state.myTeam.find((m) => m.active);
@@ -544,7 +650,44 @@ export function applyProtocolLine(state, line) {
           if (opp && !opp.speedGreaterThan.includes(mySpe)) opp.speedGreaterThan.push(mySpe);
         }
       }
+      if (priority === 0 && !state.field.trickRoom && myActive && state.lastActionInTurn && state.mySide && state.oppSide) {
+        let myEffSpe = myActive.stats.spe;
+        const b = myActive.boosts?.spe ?? 0;
+        if (b > 0) myEffSpe = Math.floor((myEffSpe * (2 + b)) / 2);
+        else if (b < 0) myEffSpe = Math.floor((myEffSpe * 2) / (2 - b));
+        if (myActive.boostedStat === "spe") myEffSpe = Math.floor(myEffSpe * 1.5);
+        if (toID(myActive.item) === "choicescarf") myEffSpe = Math.floor(myEffSpe * 1.5);
+        if (state.sides[state.mySide]?.tailwind) myEffSpe *= 2;
+        if (myActive.status === "par" && toID(myActive.ability) !== "quickfeet") {
+          myEffSpe = Math.floor(myEffSpe * (state.gen >= 7 ? 0.5 : 0.25));
+        }
+        const opp = parsed.side === state.oppSide ? actor : state.oppTeam.find((m) => m.active);
+        const relation =
+          parsed.side === state.oppSide && state.lastActionInTurn.side === state.mySide
+            ? "lt"
+            : parsed.side === state.mySide && state.lastActionInTurn.side === state.oppSide
+              ? "gt"
+              : null;
+        if (opp && relation) {
+          opp.speedObservations.push({
+            relation,
+            targetSpe: myEffSpe,
+            oppBoostSpe: opp.boosts?.spe ?? 0,
+            oppPar: opp.status === "par",
+            oppTailwind: Boolean(state.sides[state.oppSide]?.tailwind),
+            oppBoostedSpe: opp.boostedStat === "spe",
+          });
+          if (opp.speedObservations.length > 8) opp.speedObservations.shift();
+        }
+      }
       state.lastActionInTurn = priority === 0 ? { side: parsed.side } : undefined;
+      return;
+    }
+    case "-crit": {
+      if (state.lastDirectMove) {
+        state.lastDirectMove.isCrit = true;
+        if (state.lastDirectMove.obs) state.lastDirectMove.obs.isCrit = true;
+      }
       return;
     }
     case "-damage":
@@ -556,11 +699,15 @@ export function applyProtocolLine(state, line) {
       const from = fromTag(parts.slice(3));
 
       const sideMon = getSideMon(state, parts[1] ?? "");
+      const me = parsed.side === state.mySide ? state.myTeam.find((m) => m.active) : undefined;
+      if (cmd === "-damage" && !from && sideMon) {
+        recordDamageObservation(state, parsed, sideMon, sideMon.hpPercent, cond, me);
+      }
       if (sideMon) {
         const prevHp = sideMon.hpPercent;
         Object.assign(sideMon, { hpPercent: cond.hpPercent, fainted: cond.fainted, status: cond.status });
         if (from.startsWith("item: ")) {
-          sideMon.item = from.slice(6).trim();
+          recordFromTags(state, parts.slice(3), parts[1]);
           if (cmd === "-heal") sideMon.healedByItemThisTurn = true;
         }
         if (cmd === "-damage") {
@@ -592,52 +739,53 @@ export function applyProtocolLine(state, line) {
               if (prevHp === 100 && cond.fainted) disproveAbility(sideMon, "sturdy");
             }
           }
+          if (!from && state.lastDirectMove && state.lastDirectMove.category !== "Status" && sideMon?.key !== state.lastDirectMove.actorKey) {
+            syncTargetMon(state, parts[1] ?? "", (mon) => {
+              mon.timesAttacked = Math.min(6, (mon.timesAttacked ?? 0) + 1);
+            });
+          }
         }
       }
-      if (parsed.side === state.mySide) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) updateMyMonHp(me, cond);
-      }
+      if (me) updateMyMonHp(me, cond);
       return;
     }
     case "-status": {
-      const parsed = parseIdent(parts[1] ?? "");
-      if (!parsed) return;
       const statusCode = parts[2] ?? "";
-      const sideMon = getSideMon(state, parts[1] ?? "");
-      if (sideMon) {
-        sideMon.status = statusCode;
+      syncTargetMon(state, parts[1] ?? "", (mon, isSide) => {
+        mon.status = statusCode;
+        if (!isSide) return;
         const from = fromTag(parts.slice(3));
-        if (from.startsWith("item: ")) sideMon.item = from.slice(6).trim();
+        if (from.startsWith("item: ")) recordFromTags(state, parts.slice(3), parts[1]);
         if (!state.field.neutralizingGas && !state.lastDirectMove?.bypassAbility) {
-          for (const ab of STATUS_IMMUNITY_ABILITIES[statusCode] ?? []) disproveAbility(sideMon, ab);
+          for (const ab of STATUS_IMMUNITY_ABILITIES[statusCode] ?? []) disproveAbility(mon, ab);
         }
-      }
-      if (parsed.side === state.mySide) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) me.status = statusCode;
-      }
+      });
       return;
     }
-    case "-curestatus": {
+    case "-curestatus":
+      syncTargetMon(state, parts[1] ?? "", (mon) => {
+        mon.status = "";
+      });
+      return;
+    case "-cureteam": {
       const parsed = parseIdent(parts[1] ?? "");
-      if (!parsed) return;
-      const sideMon = getSideMon(state, parts[1] ?? "");
-      if (sideMon) sideMon.status = "";
-      if (parsed.side === state.mySide) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) me.status = "";
+      const side = parsed?.side ?? ((parts[1] === "p1" || parts[1] === "p2") ? parts[1] : null);
+      if (!side) return;
+      for (const m of state.sideTeams[side]) m.status = "";
+      if (side === state.mySide) {
+        for (const m of state.myTeam) m.status = "";
       }
       return;
     }
     case "-boost":
     case "-unboost": {
-      const parsed = parseIdent(parts[1] ?? "");
       const stat = parts[2];
-      if (!parsed || !(stat in emptyBoosts())) return;
+      if (!parseIdent(parts[1] ?? "") || !(stat in emptyBoosts())) return;
       const delta = Number(parts[3] ?? 1) * (cmd === "-boost" ? 1 : -1);
       const sideMon = getSideMon(state, parts[1] ?? "");
-      if (sideMon) sideMon.boosts[stat] = Math.max(-6, Math.min(6, sideMon.boosts[stat] + delta));
+      applyBoostTransform(state, parts[1] ?? "", (boosts) => {
+        boosts[stat] = Math.max(-6, Math.min(6, boosts[stat] + delta));
+      });
       if (cmd === "-unboost") {
         recordFromTags(state, parts.slice(3));
         const from = fromTag(parts.slice(3));
@@ -647,10 +795,57 @@ export function applyProtocolLine(state, line) {
           if (stat === "def") disproveAbility(sideMon, "bigpecks");
         }
       }
-      if (parsed.side === state.mySide) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) me.boosts[stat] = Math.max(-6, Math.min(6, me.boosts[stat] + delta));
-      }
+      return;
+    }
+    case "-setboost": {
+      const parsed = parseIdent(parts[1] ?? "");
+      const stat = parts[2];
+      if (!parsed || !(stat in emptyBoosts())) return;
+      const stage = Math.max(-6, Math.min(6, Number(parts[3] ?? 0)));
+      applyBoostTransform(state, parts[1] ?? "", (boosts) => {
+        boosts[stat] = stage;
+      });
+      return;
+    }
+    case "-clearboost":
+    case "-clearpositiveboost":
+    case "-clearnegativeboost":
+    case "-restoreboost":
+    case "-invertboost": {
+      applyBoostTransform(state, parts[1] ?? "", (boosts) => {
+        for (const stat of Object.keys(emptyBoosts())) {
+          if (cmd === "-clearboost") boosts[stat] = 0;
+          else if (cmd === "-clearpositiveboost" && boosts[stat] > 0) boosts[stat] = 0;
+          else if ((cmd === "-clearnegativeboost" || cmd === "-restoreboost") && boosts[stat] < 0) boosts[stat] = 0;
+          else if (cmd === "-invertboost") boosts[stat] = boosts[stat] ? -boosts[stat] : 0;
+        }
+      });
+      return;
+    }
+    case "-copyboost": {
+      const srcMon = getSideMon(state, parts[2] ?? "");
+      if (!srcMon) return;
+      const snapshot = { ...srcMon.boosts };
+      applyBoostTransform(state, parts[1] ?? "", (boosts) => Object.assign(boosts, snapshot));
+      return;
+    }
+    case "-swapboost": {
+      const targetIdent = parts[1] ?? "";
+      const sourceIdent = parts[2] ?? "";
+      const targetMon = getSideMon(state, targetIdent);
+      const sourceMon = getSideMon(state, sourceIdent);
+      if (!targetMon || !sourceMon) return;
+      const stats = parts[3] && !parts[3].startsWith("[")
+        ? parts[3].split(",").map((s) => s.trim()).filter((s) => s in emptyBoosts())
+        : Object.keys(emptyBoosts());
+      const targetSnap = { ...targetMon.boosts };
+      const sourceSnap = { ...sourceMon.boosts };
+      applyBoostTransform(state, targetIdent, (boosts) => {
+        for (const s of stats) boosts[s] = sourceSnap[s] ?? 0;
+      });
+      applyBoostTransform(state, sourceIdent, (boosts) => {
+        for (const s of stats) boosts[s] = targetSnap[s] ?? 0;
+      });
       return;
     }
     case "-clearallboost":
@@ -659,25 +854,34 @@ export function applyProtocolLine(state, line) {
       for (const m of state.myTeam) m.boosts = emptyBoosts();
       return;
     case "-item": {
-      const mon = getSideMon(state, parts[1] ?? "");
-      if (mon && parts[2]) Object.assign(mon, { item: parts[2].trim(), itemRemoved: false, currentStayMoves: [] });
+      syncTargetMon(state, parts[1] ?? "", (mon, isSide) => {
+        if (!parts[2]) return;
+        mon.item = parts[2].trim();
+        if (isSide) {
+          mon.itemRemoved = false;
+          mon.currentStayMoves = [];
+        }
+      });
       return;
     }
     case "-enditem": {
-      const mon = getSideMon(state, parts[1] ?? "");
-      if (mon) {
-        if (parts[2] && !mon.item) mon.item = parts[2].trim();
-        mon.itemRemoved = true;
-        mon.currentStayMoves = [];
-      }
+      syncTargetMon(state, parts[1] ?? "", (mon, isSide) => {
+        if (isSide) {
+          if (parts[2] && !mon.item) mon.item = parts[2].trim();
+          mon.itemRemoved = true;
+          mon.currentStayMoves = [];
+        } else {
+          mon.item = "";
+        }
+      });
       return;
     }
     case "-ability": {
-      const mon = getSideMon(state, parts[1] ?? "");
-      if (mon && parts[2]) {
+      syncTargetMon(state, parts[1] ?? "", (mon) => {
+        if (!parts[2]) return;
         mon.ability = parts[2].trim();
         if (toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = true;
-      }
+      });
       return;
     }
     case "-mega": {
@@ -698,16 +902,11 @@ export function applyProtocolLine(state, line) {
       }
       return;
     }
-    case "-terastallize": {
-      const mon = getSideMon(state, parts[1] ?? "");
-      if (mon && parts[2]) Object.assign(mon, { teraType: parts[2].trim(), terastallized: true });
-      const parsed = parseIdent(parts[1] ?? "");
-      if (parsed?.side === state.mySide) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) Object.assign(me, { teraType: parts[2]?.trim() || me.teraType, terastallized: true });
-      }
+    case "-terastallize":
+      syncTargetMon(state, parts[1] ?? "", (mon) => {
+        Object.assign(mon, { teraType: parts[2]?.trim() || mon.teraType, terastallized: true });
+      });
       return;
-    }
     case "-weather":
       state.field.weather = parts[1] === "none" ? undefined : WEATHER_MAP[toID(parts[1])];
       recordFromTags(state, parts.slice(2));
@@ -718,6 +917,7 @@ export function applyProtocolLine(state, line) {
       const on = cmd === "-fieldstart";
       if (TERRAIN_MAP[id]) state.field.terrain = on ? TERRAIN_MAP[id] : undefined;
       if (id === "trickroom") state.field.trickRoom = on;
+      if (id === "wonderroom") state.field.wonderRoom = on;
       if (id === "gravity") state.field.gravity = on;
       if (id === "magicroom") state.field.magicRoom = on;
       if (on) recordFromTags(state, parts.slice(2));
@@ -741,6 +941,9 @@ export function applyProtocolLine(state, line) {
           mon.ability = paradoxMatch[1] === "protosynthesis" ? "Protosynthesis" : "Quark Drive";
           mon.boostedStat = paradoxMatch[2];
         }
+        if (effect === "quickclaw" || effect === "custapberry" || effect === "quash" || effect === "afteryou") {
+          state.lastActionInTurn = undefined;
+        }
       }
       if (parsed?.side === state.mySide && paradoxMatch) {
         const me = state.myTeam.find((m) => m.active);
@@ -750,15 +953,11 @@ export function applyProtocolLine(state, line) {
       return;
     }
     case "-end": {
-      const parsed = parseIdent(parts[1] ?? "");
-      const mon = parts[1] ? getSideMon(state, parts[1]) : undefined;
       const effect = toID((parts[2] ?? "").replace(/^(move|ability):\s*/i, ""));
-      if (mon && effect === "healblock") mon.healBlocked = false;
-      if (mon && (effect === "protosynthesis" || effect === "quarkdrive")) mon.boostedStat = undefined;
-      if (parsed?.side === state.mySide && (effect === "protosynthesis" || effect === "quarkdrive")) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) me.boostedStat = undefined;
-      }
+      syncTargetMon(state, parts[1] ?? "", (mon, isSide) => {
+        if (isSide && effect === "healblock") mon.healBlocked = false;
+        if (effect === "protosynthesis" || effect === "quarkdrive") mon.boostedStat = undefined;
+      });
       if (effect === "neutralizinggas") state.field.neutralizingGas = false;
       return;
     }
@@ -768,20 +967,12 @@ export function applyProtocolLine(state, line) {
       if ((side === "p1" || side === "p2") && parts[2]) setSideCondition(state.sides[side], parts[2], cmd === "-sidestart");
       return;
     }
-    case "faint": {
-      const parsed = parseIdent(parts[1] ?? "");
-      if (!parsed) return;
-      const mon = getSideMon(state, parts[1] ?? "");
-      if (mon) {
-        if (toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = false;
+    case "faint":
+      syncTargetMon(state, parts[1] ?? "", (mon, isSide) => {
+        if (isSide && toID(mon.ability) === "neutralizinggas") state.field.neutralizingGas = false;
         Object.assign(mon, { hpPercent: 0, fainted: true, active: false });
-      }
-      if (parsed.side === state.mySide) {
-        const me = state.myTeam.find((m) => m.active);
-        if (me) Object.assign(me, { hpPercent: 0, fainted: true, active: false });
-      }
+      });
       return;
-    }
     default: {
       recordFromTags(state, parts.slice(1), parts[1]);
     }

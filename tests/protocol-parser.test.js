@@ -136,3 +136,52 @@ test("updates curHp on switch/-sethp without letting percentage conditions clobb
   assert.equal(state.myTeam[0].hpPercent, 24);
   assert.equal(state.myTeam[0].curHp, 60);
 });
+
+test("tracks -setboost, -clearboost, -clearpositiveboost, -restoreboost, -invertboost, -copyboost, and -swapboost", () => {
+  const state = createInitialBattleState("battle-gen9ou-boosts");
+  applyProtocolChunk(
+    state,
+    [
+      "|tier|[Gen 9] OU",
+      '|request|{"side":{"id":"p1","pokemon":[{"details":"Azumarill","condition":"341/341","active":true,"stats":{"atk":218,"def":196,"spa":140,"spd":196,"spe":136},"moves":["Belly Drum"]}]}}',
+      "|switch|p1a: Azumarill|Azumarill|341/341",
+      "|switch|p2a: Dondozo|Dondozo|100/100",
+      "|-setboost|p1a: Azumarill|atk|6|[from] move: Belly Drum",
+      "|-unboost|p1a: Azumarill|def|1",
+      "|-boost|p2a: Dondozo|def|2",
+      "|-unboost|p2a: Dondozo|spd|1",
+    ].join("\n"),
+  );
+
+  assert.equal(state.myTeam[0].boosts.atk, 6);
+  assert.equal(state.myTeam[0].boosts.def, -1);
+  assert.equal(state.oppTeam[0].boosts.def, 2);
+  assert.equal(state.oppTeam[0].boosts.spd, -1);
+
+  applyProtocolChunk(state, "|-restoreboost|p1a: Azumarill");
+  assert.equal(state.myTeam[0].boosts.atk, 6);
+  assert.equal(state.myTeam[0].boosts.def, 0);
+
+  applyProtocolChunk(state, "|-invertboost|p2a: Dondozo");
+  assert.equal(state.oppTeam[0].boosts.def, -2);
+  assert.equal(state.oppTeam[0].boosts.spd, 1);
+
+  applyProtocolChunk(state, "|-clearpositiveboost|p2a: Dondozo");
+  assert.equal(state.oppTeam[0].boosts.def, -2);
+  assert.equal(state.oppTeam[0].boosts.spd, 0);
+
+  applyProtocolChunk(state, "|-swapboost|p1a: Azumarill|p2a: Dondozo|atk,def");
+  assert.equal(state.myTeam[0].boosts.atk, 0);
+  assert.equal(state.myTeam[0].boosts.def, -2);
+  assert.equal(state.oppTeam[0].boosts.atk, 6);
+  assert.equal(state.oppTeam[0].boosts.def, 0);
+
+  applyProtocolChunk(state, "|-copyboost|p1a: Azumarill|p2a: Dondozo");
+  assert.equal(state.myTeam[0].boosts.atk, 6);
+
+  applyProtocolChunk(state, "|-clearboost|p1a: Azumarill");
+  assert.deepEqual(state.myTeam[0].boosts, { atk: 0, def: 0, spa: 0, spd: 0, spe: 0 });
+
+  applyProtocolChunk(state, "|-status|p2a: Dondozo|tox\n|-cureteam|p2a: Dondozo");
+  assert.equal(state.oppTeam[0].status, "");
+});
