@@ -377,7 +377,7 @@ function handlePickerAction(action, el) {
     if (!raw) return;
     const state = battles.get(activeRoomId);
     const moveObj = Generations.get(state?.gen || 9).moves.get(toID(raw));
-    if (!moveObj || moveObj.name === "(No Move)") {
+    if (!moveObj || moveObj.name === "(No Move)" || moveObj.isZ || moveObj.isMax) {
       lastClearedNotice = `Unknown move: ${raw}`;
       return;
     }
@@ -387,6 +387,13 @@ function handlePickerAction(action, el) {
       return;
     }
     const cur = notesMap.get(oppKey) ?? { pinnedMoves: [] };
+    const fmtKey = toID(state?.formatId);
+    const spKey = toID(String(cur.species || oppMon?.species || "").replace(/-\*$/, ""));
+    const allowedSet = dexSpeciesLearnsets.get(`${fmtKey}|${spKey}`);
+    if (allowedSet?.length && !allowedSet.includes(toID(moveObj.name))) {
+      lastClearedNotice = `${moveObj.name} is not allowed in ${state?.formatName || "this format"}`;
+      return;
+    }
     const moveId = toID(moveObj.name);
     const alreadyKnown =
       oppMon?.moves?.some((m) => toID(m) === moveId) ||
@@ -620,14 +627,16 @@ const dexSpeciesAbilities = new Map();
 const dexSpeciesLearnsets = new Map();
 const dexQueryRequested = new Set();
 
-function queryDexAbilities(species) {
-  const id = toID(String(species ?? "").replace(/-\*$/, ""));
-  if (!id || id === "unknown") return [];
-  const cached = dexSpeciesAbilities.get(id);
-  if (!dexQueryRequested.has(id)) {
-    dexQueryRequested.add(id);
+function queryDexAbilities(species, formatId = "") {
+  const spId = toID(String(species ?? "").replace(/-\*$/, ""));
+  if (!spId || spId === "unknown") return [];
+  const fmtId = toID(formatId);
+  const queryKey = `${fmtId}|${spId}`;
+  const cached = dexSpeciesAbilities.get(spId);
+  if (!dexQueryRequested.has(queryKey)) {
+    dexQueryRequested.add(queryKey);
     try {
-      window.postMessage({ source: "ps-assistant-dex-query", species }, "*");
+      window.postMessage({ source: "ps-assistant-dex-query", species, formatId }, "*");
     } catch {
       // Non-window test environment
     }
@@ -645,14 +654,15 @@ window.addEventListener("message", (event) => {
   if (typeof data?.payload === "string" && (data.source === "ps-assistant-ws" || data.source === "ps-assistant-sim")) {
     handleRawPayload(data.payload);
   } else if (data?.source === "ps-assistant-dex-result" && data.species) {
-    const id = toID(String(data.species).replace(/-\*$/, ""));
+    const spId = toID(String(data.species).replace(/-\*$/, ""));
+    const fmtId = toID(data.formatId ?? "");
     let updated = false;
     if (Array.isArray(data.abilities) && data.abilities.length) {
-      dexSpeciesAbilities.set(id, data.abilities);
+      dexSpeciesAbilities.set(spId, data.abilities);
       updated = true;
     }
     if (Array.isArray(data.learnset) && data.learnset.length) {
-      dexSpeciesLearnsets.set(id, data.learnset);
+      dexSpeciesLearnsets.set(`${fmtId}|${spId}`, data.learnset);
       updated = true;
     }
     if (updated) scheduleRender();
@@ -1058,12 +1068,14 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
 }
 
 const moveDatalistCache = new Map();
-function getMoveDatalistHtml(genNum, oppSpecies = "", predBaseMoves = []) {
+function getMoveDatalistHtml(genNum, formatId = "", oppSpecies = "", predBaseMoves = []) {
   const key = genNum || 9;
   const gen = Generations.get(key);
+  const fmtId = toID(formatId);
   const spId = toID(String(oppSpecies).replace(/-\*$/, ""));
-  const learnset = spId ? dexSpeciesLearnsets.get(spId) : undefined;
-  const cacheKey = `${key}|${spId}|${learnset?.length ? `ls:${learnset.length}` : `base:${predBaseMoves.map((m) => toID(m.value)).join(",")}`}`;
+  const learnset = spId ? dexSpeciesLearnsets.get(`${fmtId}|${spId}`) : undefined;
+  const isHackmons = /hackmon/i.test(fmtId);
+  const cacheKey = `${key}|${fmtId}|${spId}|${learnset?.length ? `ls:${learnset.length}` : isHackmons ? "hack" : `base:${predBaseMoves.map((m) => toID(m.value)).join(",")}`}`;
 
   if (!moveDatalistCache.has(cacheKey)) {
     const names = new Set();
@@ -1072,11 +1084,7 @@ function getMoveDatalistHtml(genNum, oppSpecies = "", predBaseMoves = []) {
         const mv = gen.moves.get(mvId);
         if (mv && !mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
       }
-      for (const pm of predBaseMoves) {
-        const mv = gen.moves.get(toID(pm.value));
-        if (mv && !mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
-      }
-    } else if (predBaseMoves.length) {
+    } else if (!isHackmons && predBaseMoves.length) {
       for (const pm of predBaseMoves) {
         const mv = gen.moves.get(toID(pm.value));
         if (mv && !mv.isZ && !mv.isMax && mv.name !== "(No Move)") names.add(mv.name);
@@ -1095,7 +1103,7 @@ function getMoveDatalistHtml(genNum, oppSpecies = "", predBaseMoves = []) {
   return moveDatalistCache.get(cacheKey);
 }
 
-function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveIds, defenderHpPercent = 100, oppKey = "", genNum = 9, oppSpecies = "", predBaseMoves = []) {
+function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveIds, defenderHpPercent = 100, oppKey = "", genNum = 9, oppSpecies = "", predBaseMoves = [], formatId = "") {
   const attacks = moves.filter((m) => !m.isStatus);
   const statuses = moves.filter((m) => m.isStatus);
 
@@ -1163,7 +1171,7 @@ function renderCalcTable(title, moves, isDefense, confirmedMoveIds, pinnedMoveId
       ? `<div class="ps-ba-move-add-row">
           <input type="text" class="ps-ba-move-input" list="ps-ba-moves-datalist" placeholder="+ Add ${escapeHtml(String(oppSpecies || "opp").replace(/-\*$/, ""))} move..." aria-label="Add opponent potential move" />
           <button type="button" class="ps-ba-move-add-btn" data-action="add-note-move" data-opp-key="${escapeHtml(oppKey)}">Add</button>
-          ${getMoveDatalistHtml(genNum, oppSpecies, predBaseMoves)}
+          ${getMoveDatalistHtml(genNum, formatId, oppSpecies, predBaseMoves)}
         </div>`
       : "";
 
@@ -1259,7 +1267,7 @@ function render() {
   if (selectedOppMon) {
     const rawNotes = notesMap.get(selectedOppMon.key) ?? { pinnedMoves: [] };
     const lookupSpecies = rawNotes.species || selectedOppMon.species;
-    const dexAbilities = queryDexAbilities(lookupSpecies);
+    const dexAbilities = queryDexAbilities(lookupSpecies, state.formatId);
     const candidates = setProvider.getSetsForSpecies(
       state.formatId,
       lookupSpecies,
@@ -1405,7 +1413,7 @@ function render() {
            ${
              calc
                ? `${renderCalcTable(`${effectiveMySpecies} (${myHpLabel}) → ${oppDisplayName} (${oppHpLabel})`, calc.myMovesToOpp, false, undefined, undefined, oppDefHpPct)}
-                  ${renderCalcTable(`${oppDisplayName} (${oppHpLabel}) → ${effectiveMySpecies} (${myHpLabel})`, calc.oppMovesToMe, true, confirmedMoveIds, pinnedMoveIds, myDefHpPct, selectedOppMon?.key ?? "", state.gen, oppDisplayName, selectedPred?.baseMoves ?? [])}`
+                  ${renderCalcTable(`${oppDisplayName} (${oppHpLabel}) → ${effectiveMySpecies} (${myHpLabel})`, calc.oppMovesToMe, true, confirmedMoveIds, pinnedMoveIds, myDefHpPct, selectedOppMon?.key ?? "", state.gen, oppDisplayName, selectedPred?.baseMoves ?? [], state.formatId)}`
                : `<div class="ps-ba-muted">${escapeHtml(myMon ? `Calc unavailable for ${effectiveMySpecies} vs ${oppDisplayName}.` : "Waiting for active Pokémon data...")}</div>`
            }`
         : `<div class="ps-ba-muted">Waiting for opponent Pokémon...</div>`
