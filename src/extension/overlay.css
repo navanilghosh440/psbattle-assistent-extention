@@ -1,14 +1,14 @@
 :root {
   color-scheme: dark;
-  --bg: #11161D;
-  --panel: #1A212B;
-  --panel-2: #242D3A;
-  --border: #334155;
-  --text: #F1F5F9;
-  --muted: #94A3B8;
-  --muted-strong: #CBD5E1;
+  --bg: #202225;
+  --panel: #27292D;
+  --panel-2: #303338;
+  --border: #3E4248;
+  --text: #ECEEF0;
+  --muted: #9BA1A8;
+  --muted-strong: #C7CCD1;
   --accent: #F59E0B;
-  --accent-text: #11161D;
+  --accent-text: #1B1D20;
   --sel-bg: rgba(245, 158, 11, 0.16);
   --secondary: #2DD4BF;
   --secondary-bg: rgba(45, 212, 191, 0.15);
