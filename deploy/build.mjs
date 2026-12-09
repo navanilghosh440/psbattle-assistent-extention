@@ -53,10 +53,10 @@ async function buildTarget(target) {
 
   await esbuild.build({
     entryPoints: {
-      background: path.join(rootDir, "src/extension/background.js"),
-      content: path.join(rootDir, "src/extension/content.js"),
-      "page-hook": path.join(rootDir, "src/extension/page-hook.js"),
-      popup: path.join(rootDir, "src/extension/popup.js"),
+      background: path.join(rootDir, "deploy/background.js"),
+      content: path.join(rootDir, "logic/app.js"),
+      "page-hook": path.join(rootDir, "logic/page-hook.js"),
+      popup: path.join(rootDir, "design/popup.js"),
     },
     outdir: outDir,
     bundle: true,
@@ -67,8 +67,8 @@ async function buildTarget(target) {
   });
 
   await writeFile(path.join(outDir, "manifest.json"), createManifest(target));
-  await copyFile(path.join(rootDir, "src/extension/overlay.css"), path.join(outDir, "overlay.css"));
-  await copyFile(path.join(rootDir, "src/extension/popup.html"), path.join(outDir, "popup.html"));
+  await copyFile(path.join(rootDir, "design/overlay.css"), path.join(outDir, "overlay.css"));
+  await copyFile(path.join(rootDir, "design/popup.html"), path.join(outDir, "popup.html"));
 }
 
 async function buildUserscript() {
@@ -77,7 +77,7 @@ async function buildUserscript() {
   const outfile = path.join(outDir, "ps-battle-assistant.user.js");
   const userscriptVersion = process.env.USERSCRIPT_VERSION?.trim() || pkg.version;
   const pageHookBuild = await esbuild.build({
-    entryPoints: [path.join(rootDir, "src/extension/page-hook.js")],
+    entryPoints: [path.join(rootDir, "logic/page-hook.js")],
     bundle: true,
     minify: true,
     write: false,
@@ -87,7 +87,7 @@ async function buildUserscript() {
   });
   const pageHookCode = pageHookBuild.outputFiles[0].text;
   const shimBuild = await esbuild.build({
-    entryPoints: [path.join(rootDir, "src/extension/userscript-shim.js")],
+    entryPoints: [path.join(rootDir, "deploy/userscript-shim.js")],
     bundle: true,
     minify: true,
     write: false,
@@ -98,7 +98,7 @@ async function buildUserscript() {
     define: { __PS_BA_PAGE_HOOK__: JSON.stringify(pageHookCode) },
   });
   const contentBuild = await esbuild.build({
-    entryPoints: [path.join(rootDir, "src/extension/content.js")],
+    entryPoints: [path.join(rootDir, "logic/app.js")],
     bundle: true,
     minify: true,
     write: false,
@@ -149,8 +149,7 @@ async function buildUserscript() {
   ].join("\n");
 
   await writeFile(outfile, userscriptSource, "utf8");
-  await copyFile(outfile, path.join(rootDir, "ps-battle-assistant.user.js"));
 }
 
 await Promise.all(["chrome", "firefox"].map(buildTarget).concat(buildUserscript()));
-console.log("Built extension bundles -> dist/chrome, dist/firefox, and ps-battle-assistant.user.js");
+console.log("Built extension bundles -> dist/chrome, dist/firefox, and dist/userscript/ps-battle-assistant.user.js");

@@ -1,9 +1,26 @@
+/**
+ * Flow Step 5/5 — UI Controller & Overlay Renderer (`app.js`)
+ * Ties live protocol messages, set predictions, and damage calcs to the Showdown DOM panel.
+ *
+ * Sections:
+ *   1. Settings, Format Set Provider & State
+ *   2. Docking Layout & Window Dragging
+ *   3. Button, Picker & Custom EV / Move Actions
+ *   4. WebSocket Frame & Showdown Dex Listeners
+ *   5. UI Cards, Pickers, Mod Rows & Damage Tables
+ *   6. Top-Level Render Loop
+ */
+
 import { Generations, NATURES, toID } from "@smogon/calc";
-import { calculateMatchups, estimateOpponentSpeed, getAvailableForms, getPokemonSpriteUrl } from "../core/damage-calc.js";
-import { applyProtocolChunk, createInitialBattleState } from "../core/protocol-parser.js";
-import { predictPokemonSets } from "../core/set-predictor.js";
-import { FormatSetProvider } from "../core/set-provider.js";
-import { extApi } from "./browser-api.js";
+import { calculateMatchups, estimateOpponentSpeed, getAvailableForms, getPokemonSpriteUrl } from "./damage-calc.js";
+import { applyProtocolChunk, createInitialBattleState } from "./protocol-parser.js";
+import { FormatSetProvider, predictPokemonSets } from "./sets.js";
+
+const extApi = globalThis.__psAssistantApi ?? globalThis.browser ?? globalThis.chrome;
+
+// ============================================================================
+// SECTION 1: Settings, Format Set Provider & State
+// ============================================================================
 
 const SETTINGS_KEY = "ps_assistant_settings";
 
@@ -89,15 +106,24 @@ let selectedMyIdx = null;
 let lastActiveMySpecies = null;
 let oppTeraOverride = false;
 let myTeraOverride = false;
+let oppZOverride = false;
+let myZOverride = false;
+let weatherOverride = undefined; // undefined = Auto, "" = None, or weather name
+let terrainOverride = undefined; // undefined = Auto, "" = None, or terrain name
 let myStatOverrides = emptyStatOverrides();
 let oppStatOverrides = emptyStatOverrides();
 const resetMyPreview = () => {
   myStatOverrides = emptyStatOverrides();
   myTeraOverride = false;
+  myZOverride = false;
 };
 const resetOppPreview = () => {
   oppStatOverrides = emptyStatOverrides();
   oppTeraOverride = false;
+  oppZOverride = false;
+  weatherOverride = undefined;
+  terrainOverride = undefined;
+  lastClearedNotice = "";
 };
 let showRolls = false;
 let collapsed = false;
@@ -121,6 +147,10 @@ function scheduleRender() {
     render();
   });
 }
+
+// ============================================================================
+// SECTION 2: Docking Layout & Window Dragging
+// ============================================================================
 
 let bodyObserver = null;
 function ensureBodyObserver() {
@@ -301,6 +331,10 @@ function enableHeaderDrag(panel) {
   });
 }
 
+// ============================================================================
+// SECTION 3: Button, Picker & Custom EV / Move Actions
+// ============================================================================
+
 const NOTE_FIELD_ACTIONS = {
   "set-note-item": "item",
   "set-note-ability": "ability",
@@ -476,6 +510,8 @@ function ensurePanel() {
       lastClearedNotice = "";
     } else if (action === "toggle-opp-tera") oppTeraOverride = !oppTeraOverride;
     else if (action === "toggle-my-tera") myTeraOverride = !myTeraOverride;
+    else if (action === "toggle-opp-z") oppZOverride = !oppZOverride;
+    else if (action === "toggle-my-z") myZOverride = !myZOverride;
     else if (action === "reset-stat" && el.dataset.side && el.dataset.stat) {
       if (el.dataset.side === "my" && el.dataset.stat in myStatOverrides) myStatOverrides[el.dataset.stat] = undefined;
       else if (el.dataset.side === "opp" && el.dataset.stat in oppStatOverrides) oppStatOverrides[el.dataset.stat] = undefined;
@@ -489,6 +525,18 @@ function ensurePanel() {
   });
 
   panelEl.addEventListener("change", (ev) => {
+    const weatherSel = ev.target?.closest?.('[data-action="set-weather"]');
+    if (weatherSel) {
+      weatherOverride = weatherSel.value === "__auto__" ? undefined : weatherSel.value;
+      render();
+      return;
+    }
+    const terrainSel = ev.target?.closest?.('[data-action="set-terrain"]');
+    if (terrainSel) {
+      terrainOverride = terrainSel.value === "__auto__" ? undefined : terrainSel.value;
+      render();
+      return;
+    }
     const sel = ev.target?.closest?.('[data-action="set-stat-mod"]');
     if (!sel) return;
     const { side, stat } = sel.dataset;
@@ -557,6 +605,10 @@ function ensurePanel() {
   document.body.appendChild(panelEl);
   return panelEl;
 }
+
+// ============================================================================
+// SECTION 4: WebSocket Frame & Showdown Dex Listeners
+// ============================================================================
 
 function unwrapSockJs(raw) {
   if (raw.startsWith("a[")) {
@@ -669,6 +721,10 @@ window.addEventListener("message", (event) => {
   }
 });
 window.postMessage({ source: "ps-assistant-ready" }, "*");
+
+// ============================================================================
+// SECTION 5: UI Cards, Pickers, Stat Controls & Damage Tables
+// ============================================================================
 
 function hpFillClass(hp) {
   if (hp <= 25) return "is-low";
@@ -812,6 +868,145 @@ function renderAttrPicker({ type, label, value, tagText, stateClass, locked, opp
   </div>`;
 }
 
+const EV_STATS = [
+  ["hp", "HP"],
+  ["atk", "Atk"],
+  ["def", "Def"],
+  ["spa", "SpA"],
+  ["spd", "SpD"],
+  ["spe", "Spe"],
+];
+const EV_PRESETS = [
+  { label: "Fast Physical", evs: { hp: 0, atk: 252, def: 0, spa: 0, spd: 4, spe: 252 }, nature: "Jolly" },
+  { label: "Adamant Attacker", evs: { hp: 0, atk: 252, def: 0, spa: 0, spd: 4, spe: 252 }, nature: "Adamant" },
+  { label: "Fast Special", evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 }, nature: "Timid" },
+  { label: "Modest Special", evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 }, nature: "Modest" },
+  { label: "Phys Tank", evs: { hp: 252, atk: 0, def: 252, spa: 0, spd: 4, spe: 0 }, nature: "Bold" },
+  { label: "SpD Tank", evs: { hp: 252, atk: 0, def: 4, spa: 0, spd: 252, spe: 0 }, nature: "Calm" },
+];
+
+function formatEvSpread(evs, nature) {
+  const parts = [];
+  const vals = EV_STATS.map(([k]) => evs?.[k] ?? 0);
+  if (vals[0] > 0 && vals.every((v) => v === vals[0])) {
+    parts.push(`${vals[0]} All`);
+  } else {
+    for (const [k, lbl] of EV_STATS) {
+      if ((evs?.[k] ?? 0) > 0) parts.push(`${evs[k]} ${lbl}`);
+    }
+  }
+  return `${parts.length ? parts.join(" / ") : "0 EVs"} · ${nature || "Hardy"}`;
+}
+
+const spreadKey = (evs, nature) => `${EV_STATS.map(([k]) => evs?.[k] ?? 0).join("/")}|${nature || "Hardy"}`;
+
+function renderEvSpreadControl(pred, notes, oppKey) {
+  const hasEvNote = Boolean(notes.evs || notes.nature);
+  const evRanges = pred.evRanges ?? {};
+  const isSpreadWithinRanges = (evs) =>
+    EV_STATS.every(([stat]) => {
+      const range = evRanges[stat] ?? { min: 0, max: 252 };
+      const value = evs?.[stat] ?? 0;
+      return value >= range.min && value <= range.max;
+    });
+  const spreadMap = new Map();
+  for (const s of pred.sets ?? []) {
+    const evs = s.set?.evs ?? {};
+    if (!isSpreadWithinRanges(evs)) continue;
+    const nature = s.set?.nature ?? "Hardy";
+    const key = spreadKey(evs, nature);
+    const prev = spreadMap.get(key);
+    if (prev) prev.prob += s.probability;
+    else spreadMap.set(key, { key, evs, nature, prob: s.probability, label: formatEvSpread(evs, nature) });
+  }
+  const spreadRows = [...spreadMap.values()].sort((a, b) => b.prob - a.prob);
+  const spreadProbTotal = spreadRows.reduce((total, spread) => total + spread.prob, 0) || 1;
+  const probableSpreads = spreadRows.slice(0, 6).map((spread) => ({ ...spread, prob: spread.prob / spreadProbTotal }));
+  const topSpread = probableSpreads[0];
+  const topSet = pred.sets[0];
+  const activeEvs = notes.evs ?? topSpread?.evs ?? topSet?.set?.evs ?? {};
+  const activeNature = notes.nature ?? topSpread?.nature ?? topSet?.set?.nature ?? "Hardy";
+  const activeEvKey = spreadKey(activeEvs, activeNature);
+  const evText = formatEvSpread(activeEvs, activeNature);
+  const evTag = hasEvNote ? "Note" : topSpread ? pct(topSpread.prob) : "Auto";
+  const evCls = hasEvNote ? "is-noted" : "";
+  const presetSpreads = EV_PRESETS.filter((p) => isSpreadWithinRanges(p.evs) && !spreadMap.has(spreadKey(p.evs, p.nature)));
+
+  const evMenuHtml =
+    openPicker?.type === "evs"
+      ? `<div class="ps-ba-popover ps-ba-ev-popover">
+          ${
+            hasEvNote
+              ? `<button type="button" class="ps-ba-pop-item" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="__auto__">
+                  <span>Auto (Reset EV Spread)</span>
+                </button>`
+              : ""
+          }
+          ${
+            probableSpreads.length
+              ? `<div class="ps-ba-ev-subhead">Probable Spreads</div>` +
+                probableSpreads
+                  .map(
+                    (sp) => `<button type="button" class="ps-ba-pop-item ${hasEvNote && activeEvKey === sp.key ? "is-selected" : ""}" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="${escapeHtml(JSON.stringify({ evs: sp.evs, nature: sp.nature }))}">
+                      <span>${escapeHtml(sp.label)}</span>
+                      <span class="ps-ba-pop-prob">${pct(sp.prob)}</span>
+                    </button>`,
+                  )
+                  .join("")
+              : ""
+          }
+          ${
+            presetSpreads.length
+              ? `<div class="ps-ba-ev-subhead">Common Presets</div>` +
+                presetSpreads
+                  .map(
+                    (p) => `<button type="button" class="ps-ba-pop-item ${hasEvNote && activeEvKey === spreadKey(p.evs, p.nature) ? "is-selected" : ""}" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="${escapeHtml(JSON.stringify({ evs: p.evs, nature: p.nature }))}">
+                      <span>${escapeHtml(formatEvSpread(p.evs, p.nature))}</span>
+                      <span class="ps-ba-pop-prob">${escapeHtml(p.label)}</span>
+                    </button>`,
+                  )
+                  .join("")
+              : ""
+          }
+          <div class="ps-ba-ev-editor">
+            <div class="ps-ba-ev-subhead">Custom EVs &amp; Nature</div>
+            <div class="ps-ba-ev-grid">
+              ${EV_STATS.map(([k, lbl]) => {
+                const range = evRanges[k] ?? { min: 0, max: 252 };
+                const constrained = range.min > 0 || range.max < 252;
+                return `<label class="ps-ba-ev-field" title="${constrained ? `Damage rolls support ${range.min}–${range.max} ${lbl} EVs` : `${lbl} EVs`}">
+                  <span>${lbl}${constrained ? `<small class="ps-ba-ev-range">${range.min}–${range.max}</small>` : ""}</span>
+                  <input type="number" class="ps-ba-ev-input" data-stat="${k}" min="${range.min}" max="${range.max}" step="4" value="${activeEvs[k] ?? 0}" />
+                </label>`;
+              }).join("")}
+            </div>
+            <div class="ps-ba-ev-actions">
+              <select class="ps-ba-nature-select" aria-label="Opponent Nature">
+                ${Object.keys(NATURES)
+                  .map((n) => `<option value="${escapeHtml(n)}" ${n === activeNature ? "selected" : ""}>${escapeHtml(n)}</option>`)
+                  .join("")}
+              </select>
+              <button type="button" class="ps-ba-ev-apply" data-action="set-note-evs-custom" data-opp-key="${escapeHtml(oppKey)}">Apply</button>
+            </div>
+          </div>
+        </div>`
+      : "";
+
+  return `<div class="ps-ba-picker-wrap">
+    <button type="button" class="ps-ba-ev-btn ${evCls}" data-action="open-picker" data-picker="evs" title="Click to choose probable EV spread or customize EVs">
+      <div class="ps-ba-ev-left">
+        <span class="ps-ba-ev-lbl">EV Spread</span>
+        <span class="ps-ba-ev-text">${escapeHtml(evText)}</span>
+      </div>
+      <div class="ps-ba-ev-right">
+        <span class="ps-ba-pill-tag ${evCls}">${escapeHtml(evTag)}</span>
+        <span>▾</span>
+      </div>
+    </button>
+    ${evMenuHtml}
+  </div>`;
+}
+
 function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
   const mon = pred.pokemon;
   const oppKey = mon.key;
@@ -873,146 +1068,7 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
   const teraTag = teraConfirmed ? "100%" : notes.teraType ? "Note" : pred.teraTypes[0] ? pct(pred.teraTypes[0].probability) : "?";
   const teraCls = teraConfirmed ? "is-confirmed" : notes.teraType ? "is-noted" : "";
 
-  // Probable Sets / EV Spread Picker
-  const EV_STATS = [
-    ["hp", "HP"],
-    ["atk", "Atk"],
-    ["def", "Def"],
-    ["spa", "SpA"],
-    ["spd", "SpD"],
-    ["spe", "Spe"],
-  ];
-  const EV_PRESETS = [
-    { label: "Fast Physical", evs: { hp: 0, atk: 252, def: 0, spa: 0, spd: 4, spe: 252 }, nature: "Jolly" },
-    { label: "Adamant Attacker", evs: { hp: 0, atk: 252, def: 0, spa: 0, spd: 4, spe: 252 }, nature: "Adamant" },
-    { label: "Fast Special", evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 }, nature: "Timid" },
-    { label: "Modest Special", evs: { hp: 0, atk: 0, def: 0, spa: 252, spd: 4, spe: 252 }, nature: "Modest" },
-    { label: "Phys Tank", evs: { hp: 252, atk: 0, def: 252, spa: 0, spd: 4, spe: 0 }, nature: "Bold" },
-    { label: "SpD Tank", evs: { hp: 252, atk: 0, def: 4, spa: 0, spd: 252, spe: 0 }, nature: "Calm" },
-  ];
-  const formatEvSpread = (evs, nature) => {
-    const parts = [];
-    const vals = EV_STATS.map(([k]) => evs?.[k] ?? 0);
-    if (vals[0] > 0 && vals.every((v) => v === vals[0])) {
-      parts.push(`${vals[0]} All`);
-    } else {
-      for (const [k, lbl] of EV_STATS) {
-        if ((evs?.[k] ?? 0) > 0) parts.push(`${evs[k]} ${lbl}`);
-      }
-    }
-    return `${parts.length ? parts.join(" / ") : "0 EVs"} · ${nature || "Hardy"}`;
-  };
-  const spreadKey = (evs, nature) => `${EV_STATS.map(([k]) => evs?.[k] ?? 0).join("/")}|${nature || "Hardy"}`;
-
-  const hasEvNote = Boolean(notes.evs || notes.nature);
-  const evRanges = pred.evRanges ?? {};
-  const isSpreadWithinRanges = (evs) =>
-    EV_STATS.every(([stat]) => {
-      const range = evRanges[stat] ?? { min: 0, max: 252 };
-      const value = evs?.[stat] ?? 0;
-      return value >= range.min && value <= range.max;
-    });
-  const spreadMap = new Map();
-  for (const s of pred.sets ?? []) {
-    const evs = s.set?.evs ?? {};
-    if (!isSpreadWithinRanges(evs)) continue;
-    const nature = s.set?.nature ?? "Hardy";
-    const key = spreadKey(evs, nature);
-    const prev = spreadMap.get(key);
-    if (prev) prev.prob += s.probability;
-    else spreadMap.set(key, { key, evs, nature, prob: s.probability, label: formatEvSpread(evs, nature) });
-  }
-  const spreadRows = [...spreadMap.values()].sort((a, b) => b.prob - a.prob);
-  const spreadProbTotal = spreadRows.reduce((total, spread) => total + spread.prob, 0) || 1;
-  const probableSpreads = spreadRows.slice(0, 6).map((spread) => ({
-    ...spread,
-    prob: spread.prob / spreadProbTotal,
-  }));
-  const topSpread = probableSpreads[0];
-  const topSet = pred.sets[0];
-  const activeEvs = notes.evs ?? topSpread?.evs ?? topSet?.set?.evs ?? {};
-  const activeNature = notes.nature ?? topSpread?.nature ?? topSet?.set?.nature ?? "Hardy";
-  const activeEvKey = spreadKey(activeEvs, activeNature);
-  const evText = formatEvSpread(activeEvs, activeNature);
-  const evTag = hasEvNote ? "Note" : topSpread ? pct(topSpread.prob) : "Auto";
-  const evCls = hasEvNote ? "is-noted" : "";
-  const presetSpreads = EV_PRESETS.filter((p) => isSpreadWithinRanges(p.evs) && !spreadMap.has(spreadKey(p.evs, p.nature)));
-  const isEvOpen = openPicker?.type === "evs";
-
-  const evMenuHtml = isEvOpen
-    ? `<div class="ps-ba-popover ps-ba-ev-popover">
-        ${
-          hasEvNote
-            ? `<button type="button" class="ps-ba-pop-item" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="__auto__">
-                <span>Auto (Reset EV Spread)</span>
-              </button>`
-            : ""
-        }
-        ${
-          probableSpreads.length
-            ? `<div class="ps-ba-ev-subhead">Probable Spreads</div>` +
-              probableSpreads
-                .map(
-                  (sp) => `<button type="button" class="ps-ba-pop-item ${hasEvNote && activeEvKey === sp.key ? "is-selected" : ""}" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="${escapeHtml(JSON.stringify({ evs: sp.evs, nature: sp.nature }))}">
-                    <span>${escapeHtml(sp.label)}</span>
-                    <span class="ps-ba-pop-prob">${pct(sp.prob)}</span>
-                  </button>`,
-                )
-                .join("")
-            : ""
-        }
-        ${
-          presetSpreads.length
-            ? `<div class="ps-ba-ev-subhead">Common Presets</div>` +
-              presetSpreads
-                .map(
-                  (p) => `<button type="button" class="ps-ba-pop-item ${hasEvNote && activeEvKey === spreadKey(p.evs, p.nature) ? "is-selected" : ""}" data-action="set-note-evs" data-opp-key="${escapeHtml(oppKey)}" data-val="${escapeHtml(JSON.stringify({ evs: p.evs, nature: p.nature }))}">
-                    <span>${escapeHtml(formatEvSpread(p.evs, p.nature))}</span>
-                    <span class="ps-ba-pop-prob">${escapeHtml(p.label)}</span>
-                  </button>`,
-                )
-                .join("")
-            : ""
-        }
-        <div class="ps-ba-ev-editor">
-          <div class="ps-ba-ev-subhead">Custom EVs &amp; Nature</div>
-          <div class="ps-ba-ev-grid">
-            ${EV_STATS.map(
-              ([k, lbl]) => {
-                const range = evRanges[k] ?? { min: 0, max: 252 };
-                const constrained = range.min > 0 || range.max < 252;
-                return `<label class="ps-ba-ev-field" title="${constrained ? `Damage rolls support ${range.min}–${range.max} ${lbl} EVs` : `${lbl} EVs`}">
-                <span>${lbl}${constrained ? `<small class="ps-ba-ev-range">${range.min}–${range.max}</small>` : ""}</span>
-                <input type="number" class="ps-ba-ev-input" data-stat="${k}" min="${range.min}" max="${range.max}" step="4" value="${activeEvs[k] ?? 0}" />
-              </label>`;
-              },
-            ).join("")}
-          </div>
-          <div class="ps-ba-ev-actions">
-            <select class="ps-ba-nature-select" aria-label="Opponent Nature">
-              ${Object.keys(NATURES)
-                .map((n) => `<option value="${escapeHtml(n)}" ${n === activeNature ? "selected" : ""}>${escapeHtml(n)}</option>`)
-                .join("")}
-            </select>
-            <button type="button" class="ps-ba-ev-apply" data-action="set-note-evs-custom" data-opp-key="${escapeHtml(oppKey)}">Apply</button>
-          </div>
-        </div>
-      </div>`
-    : "";
-
-  const evSectionHtml = `<div class="ps-ba-picker-wrap">
-    <button type="button" class="ps-ba-ev-btn ${evCls}" data-action="open-picker" data-picker="evs" title="Click to choose probable EV spread or customize EVs">
-      <div class="ps-ba-ev-left">
-        <span class="ps-ba-ev-lbl">EV Spread</span>
-        <span class="ps-ba-ev-text">${escapeHtml(evText)}</span>
-      </div>
-      <div class="ps-ba-ev-right">
-        <span class="ps-ba-pill-tag ${evCls}">${escapeHtml(evTag)}</span>
-        <span>▾</span>
-      </div>
-    </button>
-    ${evMenuHtml}
-  </div>`;
+  const evSectionHtml = renderEvSpreadControl(pred, notes, oppKey);
 
   return `<div class="ps-ba-tb-card">
     <div class="ps-ba-tb-head">
@@ -1050,18 +1106,22 @@ function renderTeambuilderCard(state, pred, calc, notes, oppForms, oppSpe) {
         selectedVal: notes.ability,
         allowNone: false,
       })}
-      ${renderAttrPicker({
-        type: "tera",
-        label: "Tera",
-        value: teraVal,
-        tagText: teraTag,
-        stateClass: teraCls,
-        locked: teraConfirmed,
-        oppKey,
-        options: pred.baseTeraTypes,
-        selectedVal: notes.teraType,
-        allowNone: false,
-      })}
+      ${
+        state?.gen === 9 && !/champions/i.test(state?.formatId || "")
+          ? renderAttrPicker({
+              type: "tera",
+              label: "Tera",
+              value: teraVal,
+              tagText: teraTag,
+              stateClass: teraCls,
+              locked: teraConfirmed,
+              oppKey,
+              options: pred.baseTeraTypes,
+              selectedVal: notes.teraType,
+              allowNone: false,
+            })
+          : ""
+      }
     </div>
     ${evSectionHtml}
   </div>`;
@@ -1204,6 +1264,10 @@ function renderPokeballLogo(cls = "ps-ba-stance-icon") {
   </svg>`;
 }
 
+// ============================================================================
+// SECTION 6: Top-Level Render Loop
+// ============================================================================
+
 function render() {
   const root = ensurePanel();
   if (!root) return;
@@ -1293,6 +1357,10 @@ function render() {
       ? calculateMatchups(state, myMon, selectedPred, 1, {
           oppTera: oppTeraOverride,
           myTera: myTeraOverride,
+          oppZ: oppZOverride,
+          myZ: myZOverride,
+          weather: weatherOverride,
+          terrain: terrainOverride,
           mySpecies: mySpeciesOverride,
           myBoostOverrides: myStatOverrides,
           oppBoostOverrides: oppStatOverrides,
@@ -1367,9 +1435,18 @@ function render() {
         <select class="ps-ba-stat-select" data-action="set-stat-mod" data-side="${side}" data-stat="${key}" aria-label="${side === "my" ? "Your" : "Opponent"} ${label} stage">${options}</select>
       </div>`;
     }).join("");
+    const zOn = side === "my" ? myZOverride : oppZOverride;
+    const zAction = side === "my" ? "toggle-my-z" : "toggle-opp-z";
+    const supportsTera = state?.gen === 9 && !/champions/i.test(state?.formatId || "");
+    const supportsZ = state?.gen === 7 || /nationaldex|natdex/i.test(state?.formatId || "");
+    const modeToggleHtml = supportsTera
+      ? `<button type="button" class="ps-ba-toggle ${teraOn ? "is-on" : ""}" data-action="${teraAction}">Tera</button>`
+      : supportsZ
+        ? `<button type="button" class="ps-ba-toggle ${zOn ? "is-on" : ""}" data-action="${zAction}">Z</button>`
+        : "";
     return `<div class="ps-ba-stat-row">
       <div class="ps-ba-team-label ${side === "my" ? "is-you" : "is-opp"}">${labelText}</div>
-      <button type="button" class="ps-ba-toggle ${teraOn ? "is-on" : ""}" data-action="${teraAction}">Tera</button>
+      ${modeToggleHtml}
       ${statCells}
       ${rightBtnHtml}
     </div>`;
@@ -1377,15 +1454,40 @@ function render() {
 
   const myAutoBoosts = calc?.myEffectiveBoosts ?? myMon?.boosts;
   const oppAutoBoosts = calc?.oppEffectiveBoosts ?? selectedOppMon?.boosts;
-  const hasAnyStatOverride = STAT_MOD_KEYS.some(
-    ({ key }) => myStatOverrides[key] !== undefined || oppStatOverrides[key] !== undefined,
-  );
+  const hasAnyStatOverride =
+    STAT_MOD_KEYS.some(({ key }) => myStatOverrides[key] !== undefined || oppStatOverrides[key] !== undefined) ||
+    weatherOverride !== undefined ||
+    terrainOverride !== undefined;
+  const weatherVal = weatherOverride === undefined ? "__auto__" : weatherOverride;
+  const terrainVal = terrainOverride === undefined ? "__auto__" : terrainOverride;
+  const weatherLabel = state.field?.weather || "None";
+  const terrainLabel = state.field?.terrain || "None";
+  const fieldRowHtml = `<div class="ps-ba-stat-row">
+    <div class="ps-ba-team-label">Field</div>
+    <select class="ps-ba-stat-select ${weatherOverride !== undefined ? "is-manual" : ""}" data-action="set-weather" aria-label="Weather override">
+      <option value="__auto__" ${weatherVal === "__auto__" ? "selected" : ""}>Weather: Auto (${escapeHtml(weatherLabel)})</option>
+      <option value="" ${weatherVal === "" ? "selected" : ""}>None</option>
+      <option value="Sun" ${weatherVal === "Sun" ? "selected" : ""}>Sun</option>
+      <option value="Rain" ${weatherVal === "Rain" ? "selected" : ""}>Rain</option>
+      <option value="Sand" ${weatherVal === "Sand" ? "selected" : ""}>Sand</option>
+      <option value="Snow" ${weatherVal === "Snow" ? "selected" : ""}>Snow</option>
+    </select>
+    <select class="ps-ba-stat-select ${terrainOverride !== undefined ? "is-manual" : ""}" data-action="set-terrain" aria-label="Terrain override">
+      <option value="__auto__" ${terrainVal === "__auto__" ? "selected" : ""}>Terrain: Auto (${escapeHtml(terrainLabel)})</option>
+      <option value="" ${terrainVal === "" ? "selected" : ""}>None</option>
+      <option value="Electric" ${terrainVal === "Electric" ? "selected" : ""}>Electric</option>
+      <option value="Grassy" ${terrainVal === "Grassy" ? "selected" : ""}>Grassy</option>
+      <option value="Misty" ${terrainVal === "Misty" ? "selected" : ""}>Misty</option>
+      <option value="Psychic" ${terrainVal === "Psychic" ? "selected" : ""}>Psychic</option>
+    </select>
+  </div>`;
   const rollsBtn = `<button type="button" class="ps-ba-toggle ${showRolls ? "is-on" : ""}" data-action="toggle-rolls">Rolls</button>`;
   const resetStatsBtn = `<button type="button" class="ps-ba-toggle" data-action="reset-stats" ${hasAnyStatOverride ? "" : "disabled"} title="Revert all manual stat stage overrides to Auto">Auto</button>`;
 
   const controlsBar = `<div class="ps-ba-controls-stack">
     ${renderModRow("my", "You", myTeraOverride, myAutoBoosts, myStatOverrides, rollsBtn)}
     ${renderModRow("opp", "Opp", oppTeraOverride, oppAutoBoosts, oppStatOverrides, resetStatsBtn)}
+    ${fieldRowHtml}
     ${
       myFormHtml || noticeText
         ? `<div class="ps-ba-controls-bar">

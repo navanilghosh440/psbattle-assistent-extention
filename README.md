@@ -32,7 +32,7 @@ Requires Node.js (and Python 3 if you want to run the offline mock Showdown serv
 ```bash
 npm install
 npm test          # Run unit and integration tests
-npm run build     # Build dist/chrome/, dist/firefox/, and ps-battle-assistant.user.js
+npm run build     # Build dist/chrome/, dist/firefox/, and deploy/ps-battle-assistant.user.js
 npm run check     # Run tests + build together
 npm run sim       # Start the offline mock Showdown server on http://127.0.0.1:8787
 ```
@@ -46,11 +46,28 @@ npm run sim       # Start the offline mock Showdown server on http://127.0.0.1:8
 
 ## Project Layout
 
-- `src/core/protocol-parser.js`: Parses Showdown WebSocket protocol lines into battle state.
-- `src/core/set-provider.js`: Fetches and caches format sets and usage stats.
-- `src/core/set-predictor.js`: Scores candidate sets, usage odds, damage rolls, speed clues, and user notes.
-- `src/core/damage-calc.js`: Wraps `@smogon/calc` for damage ranges, KO odds, forms, sprite URLs, and effective Speed.
-- `src/extension/`: Extension UI (`content.js`, `overlay.css`), WebSocket hook (`page-hook.js`), background worker (`background.js`), popup, and userscript bridge (`userscript-shim.js`).
-- `scripts/build.mjs`: Bundles everything with `esbuild` (`iife` format) into Chrome, Firefox, and userscript outputs.
-- `sim/`: Zero-dependency Python mock Showdown server and offline battle/set fixtures.
-- `tests/`: Automated unit and end-to-end tests (`node --test`).
+- **`logic/`** — JavaScript engine & battle flow (`Step 1` → `Step 5`):
+  1. `logic/page-hook.js`: Listens to Showdown's WebSocket messages and reads format-legal moves/abilities.
+  2. `logic/protocol-parser.js`: Reads battle messages into live team, field, damage-roll, and speed state.
+  3. `logic/sets.js`: Loads Smogon/Randbats/usage stats and predicts opponent sets, EV spreads, and moves.
+  4. `logic/damage-calc.js`: Runs `@smogon/calc` for damage ranges, KO odds, and Speed.
+  5. `logic/app.js`: Connects everything to the Showdown overlay UI and handles your clicks/overrides.
+- **`design/`** — Visual layout & popup UI:
+  - `design/overlay.css`: Panel colors, Showdown dark theme, grids, and popovers.
+  - `design/popup.html` & `design/popup.js`: Toolbar popup for Custom Sets URL and cache clearing.
+- **`deploy/`** — Packaging & browser deployment:
+  - `deploy/build.mjs`: Bundles `logic/` + `design/` into Chrome, Firefox, and Tampermonkey targets (`dist/`).
+  - `deploy/background.js`: Extension background worker that fetches and caches set/usage files.
+  - `deploy/userscript-shim.js`: Tampermonkey/Violentmonkey bridge (built into `dist/userscript/ps-battle-assistant.user.js`).
+- **`sim/`** — Offline Python mock Showdown server and replay fixtures.
+- **`tests/`** — Automated tests mirroring `logic/` (`protocol-parser`, `sets`, `damage-calc`, `integration`).
+
+## Flow of Control
+
+```mermaid
+flowchart LR
+  WS["1. Showdown WebSocket<br/>(logic/page-hook.js)"] --> Parse["2. Update Battle State<br/>(logic/protocol-parser.js)"]
+  Parse --> Sets["3. Predict Sets & EVs<br/>(logic/sets.js)"]
+  Sets --> Calc["4. Calculate Damage & Speed<br/>(logic/damage-calc.js)"]
+  Calc --> UI["5. Render Overlay & Overrides<br/>(logic/app.js + design/)"]
+```

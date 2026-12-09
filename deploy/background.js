@@ -1,4 +1,8 @@
-import { extApi } from "./browser-api.js";
+/**
+ * Extension background worker: fetches and caches set & usage stats JSON across tabs (12h TTL).
+ */
+
+const extApi = globalThis.__psAssistantApi ?? globalThis.browser ?? globalThis.chrome;
 
 const CACHE_PREFIX = "ps_fmt_cache_";
 const MAX_CACHED_FORMATS = 3;
@@ -26,7 +30,6 @@ async function saveToStorage(url, data) {
       [`${CACHE_PREFIX}${url}`]: { url, fetchedAt: Date.now(), data },
     });
   } catch {
-    // Ignore storage quota errors
   }
 }
 
@@ -40,14 +43,19 @@ async function handleFetchUrl(url) {
     }
   }
 
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return { ok: false, status: res.status };
-    const data = await res.json();
-    if (!isLocal) await saveToStorage(url, data);
-    return { ok: true, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0 };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const data = await res.json();
+        if (!isLocal) await saveToStorage(url, data);
+        return { ok: true, status: res.status, data };
+      }
+      if (res.status < 500 || isLocal || attempt === 2) return { ok: false, status: res.status };
+    } catch {
+      if (isLocal || attempt === 2) return { ok: false, status: 0 };
+    }
+    await new Promise((r) => setTimeout(r, 400));
   }
 }
 

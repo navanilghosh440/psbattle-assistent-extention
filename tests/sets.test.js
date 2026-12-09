@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { applyProtocolChunk, createInitialBattleState } from "../src/core/protocol-parser.js";
-import { predictPokemonSets } from "../src/core/set-predictor.js";
-import { FormatSetProvider, parseRandbatsJson, parseSmogonSetsJson, parseUsageStatsJson } from "../src/core/set-provider.js";
+import { applyProtocolChunk, createInitialBattleState } from "../logic/protocol-parser.js";
+import {
+  FormatSetProvider,
+  parseRandbatsJson,
+  parseSmogonSetsJson,
+  parseUsageStatsJson,
+  predictPokemonSets,
+} from "../logic/sets.js";
 
 const offlineSetsRaw = JSON.parse(
   await readFile(new URL("../sim/fixtures/sets-offline.json", import.meta.url), "utf8"),

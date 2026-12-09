@@ -1,5 +1,10 @@
+/**
+ * Flow Step 4/5 — Damage, KO & Speed Calculator (`damage-calc.js`)
+ * Computes two-way damage rolls, KO odds, forms, sprites, and effective Speed via @smogon/calc.
+ */
+
 import { calculate, Field, Generations, Move, Pokemon, Side, toID } from "@smogon/calc";
-import { isAbilityDisproven, isItemDisproven } from "./set-predictor.js";
+import { isAbilityDisproven, isItemDisproven, preserveExactPokemonStats } from "./sets.js";
 
 const resolveItem = (gen, raw) => (raw ? gen.items.get(toID(raw))?.name : undefined);
 const resolveAbility = (gen, raw) => (raw ? gen.abilities.get(toID(raw))?.name : undefined);
@@ -257,23 +262,7 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
     if (isFormOverride || (mon.statsNeedRefresh && !resolved.isBaseFallback)) {
       p.originalCurHP = Math.max(1, Math.round(((mon.hpPercent ?? 100) / 100) * p.maxHP()));
     } else {
-      // Overwrite calculated stats with exact values sent by Showdown |request|, preserving across .clone().
-      if (mon.maxHp > 0) {
-        p.rawStats.hp = p.stats.hp = mon.maxHp;
-        p.originalCurHP = Math.max(1, Math.min(mon.maxHp, mon.curHp));
-      }
-      for (const s of ["atk", "def", "spa", "spd", "spe"]) {
-        if (mon.stats[s] > 0) p.rawStats[s] = p.stats[s] = mon.stats[s];
-      }
-      const origClone = p.clone;
-      p.clone = function cloneWithExactStats() {
-        const cloned = origClone.call(this);
-        cloned.rawStats = { ...this.rawStats };
-        cloned.stats = { ...this.stats };
-        cloned.originalCurHP = this.originalCurHP;
-        cloned.clone = p.clone;
-        return cloned;
-      };
+      preserveExactPokemonStats(p, mon.maxHp, mon.curHp, mon.stats);
     }
     applyParadoxBoost(p, fieldState, resolvedAbility, resolvedItem, mon.boostedStat);
     p.timesAttacked = mon.timesAttacked ?? 0;
@@ -350,13 +339,13 @@ function extractRolls(damage) {
   return [];
 }
 
-function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability) {
+function safeCalcMove(gen, attacker, defender, moveName, field, moveProbability, useZ = false) {
   try {
     const rageHits = Math.max(0, Math.min(6, attacker.timesAttacked ?? 0));
     const move =
       toID(moveName) === "ragefist" && rageHits > 0
-        ? new Move(gen, moveName, { overrides: { basePower: 50 + rageHits * 50 } })
-        : new Move(gen, moveName);
+        ? new Move(gen, moveName, { useZ, overrides: { basePower: 50 + rageHits * 50 } })
+        : new Move(gen, moveName, { useZ });
     if (!move.bp && move.category === "Status") {
       return {
         moveName: move.name || moveName,
@@ -508,7 +497,16 @@ function applySwitchInIntimidatePreview(genNum, myCalcMon, oppCalcMon) {
 
 export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opts = {}) {
   const gen = Generations.get(state.gen);
-  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies, myBoosts: opts.myBoosts }, state.field);
+  const effectiveField =
+    opts.weather !== undefined || opts.terrain !== undefined
+      ? {
+          ...state.field,
+          weather: opts.weather !== undefined ? (opts.weather || null) : state.field.weather,
+          terrain: opts.terrain !== undefined ? (opts.terrain || null) : state.field.terrain,
+        }
+      : state.field;
+  const effectiveState = effectiveField === state.field ? state : { ...state, field: effectiveField };
+  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies, myBoosts: opts.myBoosts }, effectiveField);
   if (!myBuilt) return [];
   const myCalcMon = myBuilt.pokemon;
   applyStageOverrides(myCalcMon, opts.myBoostOverrides);
@@ -516,8 +514,8 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
 
   const mySideCond = state.sides[state.mySide ?? "p1"];
   const oppSideCond = state.sides[state.oppSide ?? "p2"];
-  const fieldAttacking = buildField(state, true);
-  const fieldDefending = buildField(state, false);
+  const fieldAttacking = buildField(effectiveState, true);
+  const fieldDefending = buildField(effectiveState, false);
   const notes = opts.notes ?? prediction.notes ?? {};
   const pinnedMoves = notes.pinnedMoves ?? [];
   const results = [];
@@ -529,7 +527,7 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
     myCalcMon.boosts.atk = baseMyAtkBoost;
     const fallbackItem = prediction.items[0]?.value;
     const fallbackAbility = prediction.abilities[0]?.value;
-    const oppBuilt = buildOpponentPokemon(gen, prediction.pokemon, pred, { ...opts, notes, fallbackItem, fallbackAbility, fieldState: state.field });
+    const oppBuilt = buildOpponentPokemon(gen, prediction.pokemon, pred, { ...opts, notes, fallbackItem, fallbackAbility, fieldState: effectiveField });
     if (!oppBuilt) continue;
     const oppCalcMon = oppBuilt.pokemon;
 
@@ -550,12 +548,12 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
     }
 
     const myMovesToOpp = myMon.moves
-      .map((m) => safeCalcMove(gen, myCalcMon, oppCalcMon, m, fieldAttacking))
+      .map((m) => safeCalcMove(gen, myCalcMon, oppCalcMon, m, fieldAttacking, undefined, Boolean(opts.myZ)))
       .filter(Boolean)
       .sort((a, b) => b.maxPercent - a.maxPercent);
 
     const oppMovesToMe = collectCandidateMovesForSet(pred, prediction, pinnedMoves)
-      .map((m) => safeCalcMove(gen, oppCalcMon, myCalcMon, m.name, fieldDefending, m.prob))
+      .map((m) => safeCalcMove(gen, oppCalcMon, myCalcMon, m.name, fieldDefending, m.prob, Boolean(opts.oppZ)))
       .filter(Boolean)
       .sort((a, b) => b.maxPercent - a.maxPercent);
 

@@ -8,10 +8,16 @@ import {
   getAvailableForms,
   getPokemonSpriteId,
   getPokemonSpriteUrl,
-} from "../src/core/damage-calc.js";
-import { applyProtocolChunk, createInitialBattleState } from "../src/core/protocol-parser.js";
-import { predictPokemonSets, reconcileNotesWithClues } from "../src/core/set-predictor.js";
-import { buildFallbackSets, FormatSetProvider, parseRandbatsJson, parseSmogonSetsJson } from "../src/core/set-provider.js";
+} from "../logic/damage-calc.js";
+import { applyProtocolChunk, createInitialBattleState } from "../logic/protocol-parser.js";
+import {
+  buildFallbackSets,
+  FormatSetProvider,
+  parseRandbatsJson,
+  parseSmogonSetsJson,
+  predictPokemonSets,
+  reconcileNotesWithClues,
+} from "../logic/sets.js";
 
 const offlineSetsRaw = JSON.parse(
   await readFile(new URL("../sim/fixtures/sets-offline.json", import.meta.url), "utf8"),

@@ -1,4 +1,8 @@
-import overlayCss from "./overlay.css";
+/**
+ * Tampermonkey / Violentmonkey Wrapper: provides storage, cached HTTP fetches, CSS injection, and WebSocket hook.
+ */
+
+import overlayCss from "../design/overlay.css";
 
 const CACHE_PREFIX = "ps_fmt_cache_";
 const SETTINGS_KEY = "ps_assistant_settings";

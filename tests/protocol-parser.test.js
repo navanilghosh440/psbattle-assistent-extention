@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { applyProtocolChunk, createInitialBattleState } from "../src/core/protocol-parser.js";
+import { applyProtocolChunk, createInitialBattleState } from "../logic/protocol-parser.js";
 
 test("parses tier, request team, opponent switches, moves, hazards, and tera", () => {
   const state = createInitialBattleState("battle-gen9ou-12345");

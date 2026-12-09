@@ -1,4 +1,8 @@
-import { extApi } from "./browser-api.js";
+/**
+ * Extension toolbar popup: saves custom Set API URL and clears cached format JSONs.
+ */
+
+const extApi = globalThis.__psAssistantApi ?? globalThis.browser ?? globalThis.chrome;
 
 const SETTINGS_KEY = "ps_assistant_settings";
 const input = document.getElementById("baseUrl");

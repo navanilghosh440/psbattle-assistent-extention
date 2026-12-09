@@ -1,3 +1,9 @@
+/**
+ * Flow Step 2/5 — Battle Protocol Parser (`protocol-parser.js`)
+ * Turns live WebSocket lines (|switch|, |move|, |-damage|, |-boost|, etc.)
+ * into per-room battle state, revealed clues, speed order, and single-hit damage rolls.
+ */
+
 import { Generations, Move, toID } from "@smogon/calc";
 
 const emptySide = () => ({
@@ -72,6 +78,10 @@ export function createInitialBattleState(roomId) {
     pendingSwitchInChecks: [],
   };
 }
+
+// ----------------------------------------------------------------------------
+// Helpers: Details, Identity, HP & Stat Parsing
+// ----------------------------------------------------------------------------
 
 function parseDetails(details) {
   const parts = details.split(",").map((p) => p.trim()).filter(Boolean);
@@ -250,6 +260,10 @@ function updateMyMonHp(mon, cond) {
     mon.maxHp = cond.maxHp;
   }
 }
+
+// ----------------------------------------------------------------------------
+// Clue Deduction: Disproved Items, Abilities & Direct Damage / Speed Recording
+// ----------------------------------------------------------------------------
 
 const ABILITY_BYPASS_ABILITIES = new Set(["moldbreaker", "turboblaze", "teravolt", "myceliummight"]);
 const ABILITY_BYPASS_MOVES = new Set(["moongeistbeam", "sunsteelstrike", "photongeyser", "menacingmoonrazemaelstrom", "searingsunrazesmash", "lightthatburnsthesky", "gmaxdrumsolo", "gmaxfireball", "gmaxhydrosnipe"]);
@@ -456,6 +470,10 @@ function recordFromTags(state, parts, fallbackIdent) {
     mon.item = from.slice(6).trim();
   }
 }
+
+// ----------------------------------------------------------------------------
+// Main Protocol Line Dispatcher
+// ----------------------------------------------------------------------------
 
 export function applyProtocolLine(state, line) {
   if (!line.startsWith("|")) return;

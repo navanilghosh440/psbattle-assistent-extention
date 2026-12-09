@@ -1,3 +1,8 @@
+/**
+ * Flow Step 1/5 — Showdown Page Hook (`page-hook.js`)
+ * Spies on Showdown's WebSocket for battle frames and reads format-legal moves/abilities from Showdown's Dex.
+ */
+
 (() => {
   if (window.__psBattleAssistantWsHooked) return;
   window.__psBattleAssistantWsHooked = true;
