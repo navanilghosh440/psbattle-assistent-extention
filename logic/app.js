@@ -108,6 +108,8 @@ let oppTeraOverride = false;
 let myTeraOverride = false;
 let oppZOverride = false;
 let myZOverride = false;
+let oppMaxOverride = false;
+let myMaxOverride = false;
 let weatherOverride = undefined; // undefined = Auto, "" = None, or weather name
 let terrainOverride = undefined; // undefined = Auto, "" = None, or terrain name
 let myStatOverrides = emptyStatOverrides();
@@ -116,11 +118,13 @@ const resetMyPreview = () => {
   myStatOverrides = emptyStatOverrides();
   myTeraOverride = false;
   myZOverride = false;
+  myMaxOverride = false;
 };
 const resetOppPreview = () => {
   oppStatOverrides = emptyStatOverrides();
   oppTeraOverride = false;
   oppZOverride = false;
+  oppMaxOverride = false;
   weatherOverride = undefined;
   terrainOverride = undefined;
   lastClearedNotice = "";
@@ -512,6 +516,8 @@ function ensurePanel() {
     else if (action === "toggle-my-tera") myTeraOverride = !myTeraOverride;
     else if (action === "toggle-opp-z") oppZOverride = !oppZOverride;
     else if (action === "toggle-my-z") myZOverride = !myZOverride;
+    else if (action === "toggle-opp-max") oppMaxOverride = oppMaxOverride === false ? "max" : oppMaxOverride === "max" ? "gmax" : false;
+    else if (action === "toggle-my-max") myMaxOverride = myMaxOverride === false ? "max" : myMaxOverride === "max" ? "gmax" : false;
     else if (action === "reset-stat" && el.dataset.side && el.dataset.stat) {
       if (el.dataset.side === "my" && el.dataset.stat in myStatOverrides) myStatOverrides[el.dataset.stat] = undefined;
       else if (el.dataset.side === "opp" && el.dataset.stat in oppStatOverrides) oppStatOverrides[el.dataset.stat] = undefined;
@@ -1359,6 +1365,8 @@ function render() {
           myTera: myTeraOverride,
           oppZ: oppZOverride,
           myZ: myZOverride,
+          oppMax: oppMaxOverride,
+          myMax: myMaxOverride,
           weather: weatherOverride,
           terrain: terrainOverride,
           mySpecies: mySpeciesOverride,
@@ -1437,13 +1445,16 @@ function render() {
     }).join("");
     const zOn = side === "my" ? myZOverride : oppZOverride;
     const zAction = side === "my" ? "toggle-my-z" : "toggle-opp-z";
+    const maxOn = side === "my" ? myMaxOverride : oppMaxOverride;
+    const maxAction = side === "my" ? "toggle-my-max" : "toggle-opp-max";
     const supportsTera = state?.gen === 9 && !/champions/i.test(state?.formatId || "");
     const supportsZ = state?.gen === 7 || /nationaldex|natdex/i.test(state?.formatId || "");
-    const modeToggleHtml = supportsTera
-      ? `<button type="button" class="ps-ba-toggle ${teraOn ? "is-on" : ""}" data-action="${teraAction}">Tera</button>`
-      : supportsZ
-        ? `<button type="button" class="ps-ba-toggle ${zOn ? "is-on" : ""}" data-action="${zAction}">Z</button>`
-        : "";
+    const supportsMax = state?.gen === 8;
+    const modeToggles = [];
+    if (supportsTera) modeToggles.push(`<button type="button" class="ps-ba-toggle ${teraOn ? "is-on" : ""}" data-action="${teraAction}">Tera</button>`);
+    if (supportsZ) modeToggles.push(`<button type="button" class="ps-ba-toggle ${zOn ? "is-on" : ""}" data-action="${zAction}">Z</button>`);
+    if (supportsMax) modeToggles.push(`<button type="button" class="ps-ba-toggle ${maxOn ? "is-on" : ""}" data-action="${maxAction}">${maxOn === "gmax" ? "Gmax" : "Max"}</button>`);
+    const modeToggleHtml = modeToggles.slice(0, 2).join("");
     return `<div class="ps-ba-stat-row">
       <div class="ps-ba-team-label ${side === "my" ? "is-you" : "is-opp"}">${labelText}</div>
       ${modeToggleHtml}
@@ -1485,7 +1496,7 @@ function render() {
   const resetStatsBtn = `<button type="button" class="ps-ba-toggle" data-action="reset-stats" ${hasAnyStatOverride ? "" : "disabled"} title="Revert all manual stat stage overrides to Auto">Auto</button>`;
 
   const controlsBar = `<div class="ps-ba-controls-stack">
-    ${renderModRow("my", "You", myTeraOverride, myAutoBoosts, myStatOverrides, rollsBtn)}
+    ${renderModRow("my", "You", myTeraOverride, myAutoBoosts, myStatOverrides, '<span class="ps-ba-toggle-spacer"></span>')}
     ${renderModRow("opp", "Opp", oppTeraOverride, oppAutoBoosts, oppStatOverrides, resetStatsBtn)}
     ${fieldRowHtml}
     ${

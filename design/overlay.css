@@ -974,11 +974,15 @@
 }
 
 .ps-ba-stat-row {
-  display: grid;
-  grid-template-columns: 34px 44px repeat(4, minmax(0, 1fr)) 44px;
+  display: flex;
   gap: 3px;
   align-items: stretch;
 }
+.ps-ba-stat-row > .ps-ba-team-label { flex: 0 0 34px; }
+.ps-ba-stat-row > .ps-ba-toggle,
+.ps-ba-stat-row > .ps-ba-toggle-spacer { flex: 0 0 38px; padding: 0 4px; }
+.ps-ba-stat-row > .ps-ba-stat-chip { flex: 1 1 0; }
+.ps-ba-stat-row > .ps-ba-stat-select { flex: 1 1 0; min-width: 0; }
 
 .ps-ba-stat-chip {
   display: flex;

@@ -244,6 +244,8 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
     const clean = isFormOverride ? overrideSpecies : cleanOrig;
     const resolved = resolveCalcSpecies(gen, clean);
     if (!resolved) return null;
+    const gmaxSpec = opts.myMax === "gmax" ? gen.species.get(toID(`${resolved.spec.name}gmax`)) : null;
+    const finalSpecies = gmaxSpec ? gmaxSpec.name : resolved.spec.name;
 
     const levelMatch = mon.details.match(/L(\d+)/i);
     const useTera = mon.terastallized || opts.myTera;
@@ -251,13 +253,14 @@ function buildPlayerPokemon(gen, mon, optsOrTera, fieldState) {
     const resolvedItem = resolveItem(gen, mon.item);
     const myMods = opts.myBoosts ?? {};
     const boosts = { ...mon.boosts, ...mergeStageOffsets(mon.boosts, myMods) };
-    const p = new Pokemon(gen, resolved.spec.name, {
+    const p = new Pokemon(gen, finalSpecies, {
       level: levelMatch ? Number(levelMatch[1]) : 100,
       item: resolvedItem,
       ability: resolvedAbility,
       teraType: useTera ? mon.teraType : undefined,
       status: mon.status || undefined,
       boosts,
+      isDynamaxed: Boolean(opts.myMax),
     });
     if (isFormOverride || (mon.statsNeedRefresh && !resolved.isBaseFallback)) {
       p.originalCurHP = Math.max(1, Math.round(((mon.hpPercent ?? 100) / 100) * p.maxHP()));
@@ -283,6 +286,8 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
     const clean = targetSpecies.replace(/-\*$/, "").trim();
     const resolved = resolveCalcSpecies(gen, clean);
     if (!resolved) return null;
+    const gmaxSpec = opts.myMax === "gmax" ? gen.species.get(toID(`${resolved.spec.name}gmax`)) : null;
+    const finalSpecies = gmaxSpec ? gmaxSpec.name : resolved.spec.name;
 
     const fallbackPredItem = pred.set.items.find((it) => !isItemDisproven(opp, it)) ?? opts.fallbackItem;
     const effectiveItem = opp.itemRemoved
@@ -309,7 +314,9 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
     };
     const resolvedAbility = resolveAbility(gen, effectiveAbility);
     const resolvedItem = resolveItem(gen, effectiveItem);
-    const p = new Pokemon(gen, resolved.spec.name, {
+    const oppGmaxSpec = opts.oppMax === "gmax" ? gen.species.get(toID(`${resolved.spec.name}gmax`)) : null;
+    const oppFinalSpecies = oppGmaxSpec ? oppGmaxSpec.name : resolved.spec.name;
+    const p = new Pokemon(gen, oppFinalSpecies, {
       level: opp.level || pred.set.level || 100,
       item: resolvedItem,
       ability: resolvedAbility,
@@ -318,6 +325,7 @@ function buildOpponentPokemon(gen, opp, pred, opts = {}) {
       evs: notes.evs ?? pred.set.evs,
       ivs: pred.set.ivs,
       boosts,
+      isDynamaxed: Boolean(opts.oppMax),
       status: opp.status || undefined,
     });
     p.originalCurHP = Math.max(1, Math.round((opp.hpPercent / 100) * p.maxHP()));
@@ -506,7 +514,7 @@ export function calculateMatchups(state, myMon, prediction, topSetCount = 3, opt
         }
       : state.field;
   const effectiveState = effectiveField === state.field ? state : { ...state, field: effectiveField };
-  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, mySpecies: opts.mySpecies, myBoosts: opts.myBoosts }, effectiveField);
+  const myBuilt = buildPlayerPokemon(gen, myMon, { myTera: opts.myTera, myMax: opts.myMax, mySpecies: opts.mySpecies, myBoosts: opts.myBoosts }, effectiveField);
   if (!myBuilt) return [];
   const myCalcMon = myBuilt.pokemon;
   applyStageOverrides(myCalcMon, opts.myBoostOverrides);
