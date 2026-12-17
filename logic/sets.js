@@ -60,7 +60,7 @@ export function preserveExactPokemonStats(p, maxHp, curHp, stats) {
 }
 
 // ============================================================================
-// SECTION 1: Fetching & Parsing Format Data (Smogon, Randbats, Pikalytics Usage)
+// SECTION 1: Fetching & Parsing Format Data
 // ============================================================================
 
 export function parseSmogonSetsJson(formatId, json) {

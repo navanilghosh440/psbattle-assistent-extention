@@ -131,6 +131,8 @@ const resetOppPreview = () => {
 };
 let showRolls = false;
 let collapsed = false;
+let autoCollapsedRoom = null;
+let lastExpandedRoom = null;
 let openPicker = null; // { type: 'item'|'ability'|'tera'|'opp-form'|'my-form'|'move', slotIdx?: number }
 let lastClearedNotice = "";
 let panelPos = null; // { left, top } once dragged
@@ -1291,6 +1293,14 @@ function render() {
     state && hasAnyRoomNotes(activeRoomId)
       ? `<button type="button" class="ps-ba-btn" data-action="reset-notes" title="Clear pinned notes for this battle">Reset</button>`
       : "";
+  if (state && !state.ended && lastExpandedRoom !== state.roomId) {
+    collapsed = false;
+    lastExpandedRoom = state.roomId;
+  }
+  if (state?.ended && autoCollapsedRoom !== state.roomId) {
+    collapsed = true;
+    autoCollapsedRoom = state.roomId;
+  }
   const header = `<div class="ps-ba-header" title="${canCoverChat ? "Click – to minimize and show game chat" : "Drag to move"}">
     <div class="ps-ba-head-left">${renderPokeballLogo("ps-ba-stance-icon")}<span class="ps-ba-title">PS Battle Assistant</span>${badge}</div>
     <div class="ps-ba-head-right">${resetBtn}<button type="button" class="ps-ba-btn ps-ba-btn-collapse" data-action="toggle-collapse" title="${collapsed ? "Expand over chat" : "Minimize to view chat"}">${collapsed ? "+" : "–"}</button></div>

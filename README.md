@@ -15,15 +15,15 @@ Core capabilities integrated directly into your Pokémon Showdown battle tab:
 
 The easiest way to run it without keeping any files on your computer is the userscript build:
 
-1. Install **Tampermonkey** or **Violentmonkey** from your browser's extension store.
-   *(In Chrome, open `chrome://extensions`, click **Details** on Tampermonkey/Violentmonkey, and turn on **Allow user scripts**.)*
+1. Install **Violentmonkey** (recommended) or **Tampermonkey** from your browser's extension store.
+   *(In Chrome, open `chrome://extensions`, click **Details** on Violentmonkey/Tampermonkey, and turn on **Allow user scripts**.)*
 2. Click to install from the latest GitHub release:
    - [Install PS Battle Assistant Userscript](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest/download/ps-battle-assistant.user.js)
 3. Open a battle on `play.pokemonshowdown.com` (or `*.psim.us`). Updates are pulled automatically from [Releases](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest).
 
 You can also download prebuilt `ps-battle-assistant-chrome.zip` and `ps-battle-assistant-firefox.zip` packages from the [Latest Release](https://github.com/navanilghosh440/psbattle-assistent-extention/releases/latest) page if you prefer loading the extension unpacked.
 
-> **Tips:** Custom set server URLs and cache clearing are available in the extension popup (for unpacked installs) or in the Tampermonkey/Violentmonkey menu (**Set Custom Sets URL** / **Clear Cached Sets**). If you install or reload the extension while a battle tab is already open, refresh that tab once so it attaches cleanly.
+> **Tips:** Custom set server URLs and cache clearing are available in the extension popup (for unpacked installs) or in the Violentmonkey/Tampermonkey menu (**Set Custom Sets URL** / **Clear Cached Sets**). If you install or reload the extension while a battle tab is already open, refresh that tab once so it attaches cleanly.
 
 ## Local Development & Offline Simulator
 
@@ -56,9 +56,9 @@ npm run sim       # Start the offline mock Showdown server on http://127.0.0.1:8
   - `design/overlay.css`: Panel colors, Showdown dark theme, grids, and popovers.
   - `design/popup.html` & `design/popup.js`: Toolbar popup for Custom Sets URL and cache clearing.
 - **`deploy/`** — Packaging & browser deployment:
-  - `deploy/build.mjs`: Bundles `logic/` + `design/` into Chrome, Firefox, and Tampermonkey targets (`dist/`).
+  - `deploy/build.mjs`: Bundles `logic/` + `design/` into Chrome, Firefox, and Violentmonkey/userscript targets (`dist/`).
   - `deploy/background.js`: Extension background worker that fetches and caches set/usage files.
-  - `deploy/userscript-shim.js`: Tampermonkey/Violentmonkey bridge (built into `dist/userscript/ps-battle-assistant.user.js`).
+  - `deploy/userscript-shim.js`: Violentmonkey/Tampermonkey bridge (built into `dist/userscript/ps-battle-assistant.user.js`).
 - **`sim/`** — Offline Python mock Showdown server and replay fixtures.
 - **`tests/`** — Automated tests mirroring `logic/` (`protocol-parser`, `sets`, `damage-calc`, `integration`).
 

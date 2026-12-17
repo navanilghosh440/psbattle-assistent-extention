@@ -57,6 +57,7 @@ export function createInitialBattleState(roomId) {
     formatId,
     formatName: formatId,
     turn: 0,
+    ended: false,
     mySide: undefined,
     oppSide: undefined,
     sideTeams,
@@ -514,6 +515,11 @@ export function applyProtocolLine(state, line) {
       for (const side of ["p1", "p2"]) {
         for (const m of state.sideTeams[side]) m.healedByItemThisTurn = false;
       }
+      return;
+    }
+    case "win":
+    case "tie": {
+      state.ended = true;
       return;
     }
     case "upkeep": {
